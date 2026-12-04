@@ -135,16 +135,27 @@ without the extra byte).
 
 ## State (4 Dec 2026)
 
-**Milestone 0: the scaffold builds without warnings (feature `wscanfd`). Committed, not flashed yet.**
+**Milestone 1 is done and was tested on the board on 4 Dec 2026.** `wscanfd` binds and logs the serial number, hw
+2.00 and fw 3.00, and creates `can0`/`can1`. The Python library's open, device info and close work, several times in
+a row; so does the close `wscanfd` sends when it lets go of the device.
 
-`src/main.rs` sets the clock to 180 MHz from the crystal, turns the PWR LED red, and presents the USB device (see
-"The USB device"). OUT transfers on 0x01 are logged (first 16 bytes) and dropped; the IN endpoints are never armed,
-so the host only gets NAKs.
+Code:
+- `src/main.rs`: 180 MHz from the crystal, the PWR LED, the serial number, then the host interface.
+- `src/serial_number.rs`: reads it with the HAL's read-only `eeprom` driver (page 2, each word's bytes reversed).
+- `src/wscanfd/proto.rs`: framing, checksum and the replies' payloads. No hardware access; host tests (see
+  "Workflow").
+- `src/wscanfd/mod.rs`: the USB device and the command task. It reads 0x01, handles every packet in the transfer and
+  sends each reply on 0x81. It answers open (0x8001, the challenge echoed back), device info (0x8005, 76 bytes:
+  versions, 2 channels, serial number, zeros after it) and close (0x800A, `00 00`). Any other command is logged
+  and gets no reply. 0x82/0x83 aren't armed yet, so the host gets NAKs there.
+- Firmware version **0x0300** (my choice, 4 Dec 2026, not confirmed with the user yet): `wscanfd` needs 0x0213 or
+  higher for echo mode, and 3.xx tells this firmware apart from the original 2.xx.
 
-The HAL's boot header (vector checksum, ECRP `0xFFFFFFFF`) is at 0x0 and the vector table at 0x200.
+Measured: each reply is ready within about 50 us of the command. The open and device info commands (44 and 12
+bytes) trigger USB.15 every time; the HAL's workaround held each reply (`usb15_stats`: 6 holds, 0 skips, 0 too
+late), and every reply arrived intact.
 
-What the first flash should show: the device enumerates at high speed as 04d8:0053, `wscanfd` binds to it, and the
-driver's first command (the handshake) appears in the log and then times out. Milestone 1 starts from there.
+Size: 27 KB of flash, 7 KB of RAM.
 
 ## Milestones
 
@@ -248,8 +259,10 @@ The serial number is in the EEPROM, which **must never be written**. To read it:
 3. Read 5 words from **`0x4010_8100`** (page 2). Each word has its bytes reversed ("CBSU" is "USBC"); replace
    unprintable bytes with 0.
 
-The NXP SDK's `EEPROM_Init` issues a program command: don't port it. The HAL has the `EEPROM` singleton but no
-driver yet. A small read-only driver belongs in the HAL (its driver plan lists one), not register writes here.
+**The HAL does steps 1 and 2:** `lpc54616_hal::eeprom::Eeprom::new(p.EEPROM)`, then `read(0x100, &mut [u8; 20])`
+(bytes in memory order: reverse each 4-byte group here, then replace unprintable bytes). The driver has no write
+API. Tested on the board (HAL example `eeprom_read`, 4 Dec 2026): the serial number reads as 20 printable characters.
+The NXP SDK's `EEPROM_Init` issues a program command: don't port it.
 
 ## Performance
 
@@ -279,6 +292,8 @@ task, and the data is copied once. Levers if it isn't enough:
 ## Workflow
 
 - **Build:** `cargo build --release` and `cargo clippy --release` must stay free of warnings.
+- **Host tests** (protocol code only, no embedded dependencies):
+  `rustc --edition 2024 --test src/wscanfd/proto.rs -o target/proto-test && target/proto-test`.
 - **Run:** `cargo run --release` flashes the board with probe-rs and shows the defmt log over RTT. As in the HAL,
   run it in the background with the output going to a file, and read the file afterwards.
 - **Flashing:** ask the user before the first flash of each session. The HAL's permission to flash covers only its
@@ -330,8 +345,8 @@ frame is taken from the FIFO (simple, but adds the interrupt latency as jitter).
 
 - **How much of goal 2 `wscanfd` gets** beyond echo-on-ACK and GetStatus, now that `gs-usb` is where it happens.
   Probably only what's cheap to add on both sides.
-- **Module layout.** Proposal:
-  - `proto`: framing and commands, with no hardware access, so it can be tested on the host;
-  - `usb_class`: the endpoints (one module per host interface: `wscanfd`, `gs_usb`);
-  - `can_chan`: one task per CAN channel;
-  - `eeprom`: the serial number, unless the read-only driver goes into the HAL.
+- **Module layout.** So far: one module per host interface (`wscanfd/`, with `proto.rs` for the pure protocol
+  code), `serial_number.rs`. Still to come: `can_chan`, one task per CAN channel, shared by both interfaces.
+- **The command task sends replies itself** (it waits for the host to read each one before reading 0x01 again).
+  That's fine for commands. Once Transmit frames share 0x01 (milestone 2), a reply the host doesn't read would
+  stall TX too: decide then whether replies go through their own task.
