@@ -138,8 +138,11 @@ without the extra byte).
 
 **Milestone 1 is done (4 Dec 2026).** `wscanfd` binds and logs the serial number, hw 2.00 and fw 3.00.
 
-**Milestone 4 is done (5 Dec 2026):** the stock baseline is in "Performance". Stock is ahead in most cases; closing
-that gap is milestone 5.
+**Milestone 4 is done (5 Dec 2026):** the stock baseline is in "Performance".
+
+**Milestone 5, first round (5 Dec 2026):** a USB race fixed in the HAL, flash prefetch on (HAL), `opt-level = 3`.
+Now at or above stock everywhere except windows 1 and 2 of the window test, where stock's echo doesn't wait for the
+ACK (see "Performance"). Size: 65 KB of flash.
 
 **Milestone 2 is written and tested with the Python library and the kernel driver (4 Dec 2026).**
 `can_selftest.py`: all 37 pass (5 Dec 2026, after GetPara (0x800E) was added for its `para` test; user's decision).
@@ -182,7 +185,7 @@ Measured (`crosswire_test.py`, kernel driver, 4 Dec 2026), frames/s with the ker
   stock firmware, not by this firmware);
 - USB.15: 58 holds, 0 skips, 0 too late.
 
-Size: 50 KB of flash, 40 KB of RAM.
+Size (4 Dec, `opt-level = "s"`): 50 KB of flash, 40 KB of RAM.
 
 ## Milestones
 
@@ -296,9 +299,10 @@ The NXP SDK's `EEPROM_Init` issues a program command: don't port it.
 
 Bus limits on the shared bus (both ports wired together): about 8000 frames/s in all for classic 8-byte frames at
 1 Mbit/s, about 6200 for FD 64-byte frames at 1/5 Mbit/s with BRS. The benchmark below (milestone 4, 5 Dec 2026)
-has stock and this firmware side by side. Summary: stock reaches the classic bus limit in an unpaced burst, and
-echoes about 0.15 ms sooner (window 1: 0.20 ms vs 0.35 ms), which is what the window test and the kernel driver's
-echo window of 4 measure. This firmware is ahead only with FD in one direction through the kernel driver.
+has stock and this firmware side by side. Summary (5 Dec 2026): both reach the bus limit in unpaced bursts; through
+the kernel driver this firmware is about 8 % ahead in one direction (classic and FD) and equal in both directions;
+in the window test it's ahead from window 4 on, behind at windows 1 and 2 (stock's echo doesn't wait for the ACK,
+see below).
 
 **The benchmark** (fixed 5 Dec 2026, before measuring stock: keep it unchanged so every run is comparable). Two
 CAN ports wired together, nothing else on the bus. Run each part **3 times** and record the median; a part that
@@ -316,16 +320,26 @@ loses frames or reports errors is a failure, not a number.
     can1 to can0, then both at once. Record frames/s per direction, frames delivered, echoes and the `tx_dropped`
     / `tx_errors` deltas.
 
-| Case | Stock 2.13 | This firmware |
-|---|---|---|
-| A burst classic, both ways (in all) | **8046**, in order | 7341, in order |
-| A burst FD, both ways (in all) | 6208, in order | 6207, in order |
-| A window 1 / 2 / 4 / 8 / 16 | **4903 / 7161 / 7379 / 7392 / 7511** | 2818 / 4835 / 6433 / 6783 / 6779 |
-| A window echo latency, median ms | 0.20 / 0.27 / 0.53 / 1.08 / 2.12 | 0.35 / 0.41 / 0.62 / 1.18 / 2.36 |
-| B classic can0→can1 / can1→can0 | **6570 / 6556** | 6291 / 6284 |
-| B FD can0→can1 / can1→can0 | 5424 / 5442 | **5659 / 5654** |
-| B classic both ways (each) | **3550** | 3378 |
-| B FD both ways (each) | **2940** | 2888 |
+| Case | Stock 2.13 | This firmware, first (5 Dec) | **Now** (5 Dec: USB race fix, flash prefetch, `opt-level = 3`) |
+|---|---|---|---|
+| A burst classic, both ways (in all) | 8046, in order | 7341, in order | 8036, in order |
+| A burst FD, both ways (in all) | 6208, in order | 6207, in order | 6210, in order |
+| A window 1 / 2 / 4 / 8 / 16 | **4903 / 7161** / 7379 / 7392 / 7511 | 2818 / 4835 / 6433 / 6783 / 6779 | 2953 / 5258 / **7456 / 7917 / 7998** |
+| A window echo latency, median ms | 0.20 / 0.27 / 0.53 / 1.08 / 2.12 | 0.35 / 0.41 / 0.62 / 1.18 / 2.36 | 0.33 / 0.37 / 0.54 / 1.00 / 1.96 |
+| B classic can0→can1 / can1→can0 | 6570 / 6556 | 6291 / 6284 | **7088 / 7098** |
+| B FD can0→can1 / can1→can0 | 5424 / 5442 | 5659 / 5654 | **5881 / 5884** |
+| B classic both ways (each) | 3550 | 3378 | 3553 |
+| B FD both ways (each) | 2940 | 2888 | 2943 |
+
+**Windows 1 and 2:** this firmware echoes on the ACK (goal 2), so every round trip includes the frame's time on the
+bus (~120 us for a classic 8-byte frame at 1 Mbit/s). Small windows pay for that; from window 4 on it no longer
+matters. The analysis of the stock numbers is in the private notes (`rust-embassy.md`).
+
+**Where the time goes** (cycle-counter stamps along CAN1's echo path, window 1, 5 Dec 2026, now): host turnaround
+~90 us; OUT to the frame queued for the channel task 12 us; to the channel task 15 us; write to the M_CAN 5 us; bus
+and TX event 156 us (~120 us of it the frame); to the records task 24 us (CAN2's receive work runs in between); IN
+transfer 37 us. One poll of the channel task's `select4` costs ~5.6 us (no single branch dominates: 0.5 to 2 us
+each); splitting the task would save ~20 us of CPU per frame.
 
 Why Embassy should do better: no threads and no context switches. A USB transfer completes in an interrupt, wakes a
 task, and the data is copied once. Levers if it isn't enough:

@@ -28,7 +28,8 @@ debug = 2
 debug-assertions = false
 incremental = false
 lto = "fat"
-opt-level = "s"
+# Speed over size: the CAN/USB path is CPU-bound per frame, and flash isn't short (512 KB).
+opt-level = 3
 overflow-checks = false
 
 [profile.dev]
