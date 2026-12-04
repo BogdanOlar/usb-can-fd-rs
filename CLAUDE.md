@@ -134,9 +134,12 @@ without the extra byte).
     scripts are. Add new findings there too.
   - `firmware-backup/README.md`: where the original firmware images and the restore script are.
 
-## State (4 Dec 2026)
+## State (5 Dec 2026)
 
 **Milestone 1 is done (4 Dec 2026).** `wscanfd` binds and logs the serial number, hw 2.00 and fw 3.00.
+
+**Milestone 4 is done (5 Dec 2026):** the stock baseline is in "Performance". Stock is ahead in most cases; closing
+that gap is milestone 5.
 
 **Milestone 2 is written and tested with the Python library and the kernel driver (4 Dec 2026).**
 `can_selftest.py`: all 37 pass (5 Dec 2026, after GetPara (0x800E) was added for its `para` test; user's decision).
@@ -291,20 +294,38 @@ The NXP SDK's `EEPROM_Init` issues a program command: don't port it.
 
 ## Performance
 
-Measured on the stock firmware with classic 8-byte frames at 1 Mbit/s:
+Bus limits on the shared bus (both ports wired together): about 8000 frames/s in all for classic 8-byte frames at
+1 Mbit/s, about 6200 for FD 64-byte frames at 1/5 Mbit/s with BRS. The benchmark below (milestone 4, 5 Dec 2026)
+has stock and this firmware side by side. Summary: stock reaches the classic bus limit in an unpaced burst, and
+echoes about 0.15 ms sooner (window 1: 0.20 ms vs 0.35 ms), which is what the window test and the kernel driver's
+echo window of 4 measure. This firmware is ahead only with FD in one direction through the kernel driver.
 
-- About **6550 frames/s** in `can_selftest.py window`: 4 frames in flight, each waiting for its echo. This test is
-  limited by the round trip (host USB scheduling and driver latency), so it improves only by answering sooner, or
-  with more frames in flight.
-- The bus limit for these frames is about 8000 frames/s per channel.
-- Not measured yet: stock's throughput for an unpaced burst, both directions at once. That's the number that shows
-  the firmware's own limit (milestone 4).
+**The benchmark** (fixed 5 Dec 2026, before measuring stock: keep it unchanged so every run is comparable). Two
+CAN ports wired together, nothing else on the bus. Run each part **3 times** and record the median; a part that
+loses frames or reports errors is a failure, not a number.
 
-**The benchmark** (write it down once, before measuring stock, so every later run is comparable): the tool and its
-exact command line, then for each case frames/s per direction, lost frames and errors:
-- classic 8-byte frames at 1 Mbit/s and CAN FD 64-byte frames at 1/5 Mbit/s with BRS;
-- one direction, then both directions at once;
-- unpaced bursts, and the window test above.
+- **A. Device level, no kernel driver** (pyusb; the script detaches `wscanfd` itself):
+  `cd ~/Workspace/Projects/zephyr-waveshare-usb-can-fd && ~/Workspace/Projects/waveshare-usb-can-fd-linux/.venv/bin/python scripts/can_selftest.py burst window`
+  - `burst`: unpaced, both directions at once on the shared bus; classic 8 bytes at 1M (2 x 1000 frames) and FD
+    64 bytes at 1M/5M BRS (2 x 500). Record frames/s in all and whether all arrived in order.
+  - `window`: classic 8 bytes at 1M, CAN1 to CAN2, 2000 frames each with at most 1, 2, 4, 8, 16 waiting for their
+    echo. Record frames/s and the median echo latency for each.
+- **B. Through the kernel driver** (needs root; `wscanfd` loaded with its default parameters: `tx_echo=-1`, i.e. echo mode from fw 2.13; part A detaches the driver, so reattach it first, e.g. pyusb `attach_kernel_driver(0)`, or replug):
+  `sudo python3 ~/Workspace/Projects/waveshare-usb-can-fd-linux/tools/crosswire_test.py burst`
+  - unpaced bursts of 2000 frames from sockets, classic 8 bytes at 1M and FD 64 bytes at 1M/5M BRS: can0 to can1,
+    can1 to can0, then both at once. Record frames/s per direction, frames delivered, echoes and the `tx_dropped`
+    / `tx_errors` deltas.
+
+| Case | Stock 2.13 | This firmware |
+|---|---|---|
+| A burst classic, both ways (in all) | **8046**, in order | 7341, in order |
+| A burst FD, both ways (in all) | 6208, in order | 6207, in order |
+| A window 1 / 2 / 4 / 8 / 16 | **4903 / 7161 / 7379 / 7392 / 7511** | 2818 / 4835 / 6433 / 6783 / 6779 |
+| A window echo latency, median ms | 0.20 / 0.27 / 0.53 / 1.08 / 2.12 | 0.35 / 0.41 / 0.62 / 1.18 / 2.36 |
+| B classic can0→can1 / can1→can0 | **6570 / 6556** | 6291 / 6284 |
+| B FD can0→can1 / can1→can0 | 5424 / 5442 | **5659 / 5654** |
+| B classic both ways (each) | **3550** | 3378 |
+| B FD both ways (each) | **2940** | 2888 |
 
 Why Embassy should do better: no threads and no context switches. A USB transfer completes in an interrupt, wakes a
 task, and the data is copied once. Levers if it isn't enough:
