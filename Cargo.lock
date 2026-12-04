@@ -1047,6 +1047,8 @@ dependencies = [
  "defmt",
  "defmt-rtt",
  "embassy-executor",
+ "embassy-futures",
+ "embassy-sync",
  "embassy-time",
  "embassy-usb",
  "lpc54616-hal",

@@ -1,8 +1,8 @@
 //! Firmware for the Waveshare USB-CAN-FD-B (LPC54616J512BD100). The host interface is chosen at build time: the
 //! `wscanfd` feature (default) or `gs-usb`.
 //!
-//! Milestone 1: 180 MHz from the 12 MHz crystal, PWR LED on, the serial number from the EEPROM, and the USB device
-//! `wscanfd` binds to, answering the open handshake, device info and close. CAN comes next: see `CLAUDE.md`.
+//! 180 MHz from the 12 MHz crystal, PWR LED on, the serial number from the EEPROM, one task per CAN channel
+//! (`can_chan`), and the host interface. See `CLAUDE.md` for the state of things.
 
 #![no_std]
 #![no_main]
@@ -14,6 +14,7 @@ compile_error!("pick a host interface: feature `wscanfd` (the default) or `gs-us
 #[cfg(feature = "gs-usb")]
 compile_error!("the gs_usb interface isn't written yet");
 
+mod can_chan;
 mod serial_number;
 #[cfg(feature = "wscanfd")]
 mod wscanfd;
@@ -24,13 +25,16 @@ use embassy_time::Instant;
 use lpc54616_hal::clocks::{ClkIn, ClockConfig, PllSource};
 use lpc54616_hal::gpio::{Level, Output};
 use lpc54616_hal::usb::{self, Driver};
-use lpc54616_hal::{bind_interrupts, peripherals};
+use lpc54616_hal::{Peri, bind_interrupts, can, peripherals};
+use static_cell::ConstStaticCell;
 use {defmt_rtt as _, panic_probe as _};
 
 defmt::timestamp!("{=u64:us}", Instant::now().as_micros());
 
 bind_interrupts!(struct Irqs {
     USB1 => usb::InterruptHandler<peripherals::USB1>;
+    CAN0_IRQ0 => can::InterruptHandler<peripherals::CAN0>;
+    CAN1_IRQ0 => can::InterruptHandler<peripherals::CAN1>;
 });
 
 /// 180 MHz from the 12 MHz crystal (the USB driver needs the crystal and AHB >= 90 MHz; CAN wants 180 / 3 = 60 MHz).
@@ -42,7 +46,7 @@ async fn main(spawner: Spawner) {
     let mut config = lpc54616_hal::Config::default();
     config.clocks = CLOCKS;
     let p = lpc54616_hal::init(config);
-    info!("waveshare-usb-can-fd-rs: milestone 1");
+    info!("waveshare-usb-can-fd-rs: milestone 2");
 
     // PWR red: PIO1_12 high with the other LED-matrix lines low (see CLAUDE.md, "LEDs"). Kept for the program's life.
     let pwr = Output::new(p.PIO1_12, Level::High);
@@ -62,7 +66,32 @@ async fn main(spawner: Spawner) {
     let serial = serial_number::read(p.EEPROM);
     info!("serial number: {=[u8]:a}", serial);
 
+    spawner.spawn(can1_task(p.CAN0, p.PIO1_2, p.PIO1_3).unwrap());
+    spawner.spawn(can2_task(p.CAN1, p.PIO0_1, p.PIO0_0).unwrap());
+
     let driver = Driver::new(p.USB1, p.USBHSH, Irqs, usb::Config::default());
     #[cfg(feature = "wscanfd")]
     wscanfd::start(spawner, driver, serial);
+}
+
+/// The case's CAN1: M_CAN0, TX PIO1_2, RX PIO1_3.
+#[embassy_executor::task]
+async fn can1_task(
+    instance: Peri<'static, peripherals::CAN0>,
+    tx: Peri<'static, peripherals::PIO1_2>,
+    rx: Peri<'static, peripherals::PIO1_3>,
+) -> ! {
+    static RAM: ConstStaticCell<can_chan::AlignedRam> = ConstStaticCell::new(can_chan::AlignedRam::new());
+    can_chan::run(0, instance, tx, rx, Irqs, RAM.take()).await
+}
+
+/// The case's CAN2: M_CAN1, TX PIO0_1, RX PIO0_0.
+#[embassy_executor::task]
+async fn can2_task(
+    instance: Peri<'static, peripherals::CAN1>,
+    tx: Peri<'static, peripherals::PIO0_1>,
+    rx: Peri<'static, peripherals::PIO0_0>,
+) -> ! {
+    static RAM: ConstStaticCell<can_chan::AlignedRam> = ConstStaticCell::new(can_chan::AlignedRam::new());
+    can_chan::run(1, instance, tx, rx, Irqs, RAM.take()).await
 }

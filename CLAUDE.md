@@ -111,6 +111,7 @@ without the extra byte).
 | Goals (user, 4 Dec 2026) | Throughput first, error reporting second, Linux host compatibility third. |
 | Host interfaces (user, 4 Dec 2026) | `gs_usb` is the target, `wscanfd` the milestone on the way; one per build, by crate feature. |
 | `gs-usb` USB ID (user, 4 Dec 2026) | 1d50:606f (candleLight's). |
+| `wscanfd` driver (user, 5 Dec 2026) | The user's fork (branch `Waveshare-USB-CAN-FD-B`), not upstream `harvie256/main`: only the fork has echo mode (a frame counts as sent on its echo, i.e. when ACKed). Upstream counts a frame as sent when USB takes it. |
 
 ## Where things are
 
@@ -135,35 +136,58 @@ without the extra byte).
 
 ## State (4 Dec 2026)
 
-**Milestone 1 is done and was tested on the board on 4 Dec 2026.** `wscanfd` binds and logs the serial number, hw
-2.00 and fw 3.00, and creates `can0`/`can1`. The Python library's open, device info and close work, several times in
-a row; so does the close `wscanfd` sends when it lets go of the device.
+**Milestone 1 is done (4 Dec 2026).** `wscanfd` binds and logs the serial number, hw 2.00 and fw 3.00.
+
+**Milestone 2 is written and tested with the Python library and the kernel driver (4 Dec 2026).**
+`can_selftest.py`: all 37 pass (5 Dec 2026, after GetPara (0x800E) was added for its `para` test; user's decision).
+`crosswire_test.py` (kernel driver): 17/18 pass. The one failure is `noack`, as intended (it waits for an echo of
+an unACKed frame); `wscanfd` counts those frames as `tx_errors` after its 3 s echo timeout instead of as sent.
 
 Code:
-- `src/main.rs`: 180 MHz from the crystal, the PWR LED, the serial number, then the host interface.
+- `src/main.rs`: 180 MHz, the PWR LED, the serial number, one task per CAN channel, then the host interface.
 - `src/serial_number.rs`: reads it with the HAL's read-only `eeprom` driver (page 2, each word's bytes reversed).
-- `src/wscanfd/proto.rs`: framing, checksum and the replies' payloads. No hardware access; host tests (see
-  "Workflow").
-- `src/wscanfd/mod.rs`: the USB device and the command task. It reads 0x01, handles every packet in the transfer and
-  sends each reply on 0x81. It answers open (0x8001, the challenge echoed back), device info (0x8005, 76 bytes:
-  versions, 2 channels, serial number, zeros after it) and close (0x800A, `00 00`). Any other command is logged
-  and gets no reply. 0x82/0x83 aren't armed yet, so the host gets NAKs there.
-- Firmware version **0x0300** (my choice, 4 Dec 2026, not confirmed with the user yet): `wscanfd` needs 0x0213 or
-  higher for echo mode, and 3.xx tells this firmware apart from the original 2.xx.
+- `src/can_chan.rs` (shared by both host interfaces): one task per channel. It owns its `Can` and builds it on
+  start, drops it to stop or reconfigure. It talks to the interface through `CHANNELS[i]`: `control()` (init,
+  start, reset, clear, close, status; waits for the result), `tx` (frames to send, 16 deep: the interface waits
+  when it's full, so USB backpressure comes for free) and `events` (received frames and echoes, 64 deep; when full,
+  new ones are dropped, logged at debug level). At most 4 frames are in flight; each is written with a marker, and
+  its transmit event (sent and ACKed) triggers the echo. The ACK timeout (1 s since the oldest frame in flight last
+  made progress) restarts the controller and drops the frames in flight. Bus-off: recovery starts at once.
+  Timestamps: 100 us ticks of `embassy-time`, taken when the frame is read from the FIFO or the event arrives.
+- `src/wscanfd/proto.rs`: framing, checksum, payload parsers (InitCAN, StartCAN, Transmit, ResetCAN, ClearBuffer,
+  GetStatus, GetPara, filter), the records, the replies. No hardware access; 15 host tests (see "Workflow").
+- `src/wscanfd/mod.rs`: the USB device; the command task (reads 0x01, handles each packet; Transmit goes to the
+  channel's `tx` queue, the rest to `control()`, replies on 0x81); one records task per channel (0x82/0x83: packs as
+  many whole records as fit in 511 bytes per transfer; the endpoint is armed only when there are records).
+- Choices made while writing it (4 Dec 2026, to review): firmware version 0x0300; non-ISO CAN FD follows InitCAN's
+  flag (`wscanfd` sets it from `fd-non-iso`, see "Design"); transmitter delay compensation on when the data
+  prescaler is 1 or 2 (offset = data sample point); InitCAN modes other than 0/1 run as normal; GetStatus of a
+  channel that isn't configured is all zeros except the channel byte.
 
-Measured: each reply is ready within about 50 us of the command. The open and device info commands (44 and 12
-bytes) trigger USB.15 every time; the HAL's workaround held each reply (`usb15_stats`: 6 holds, 0 skips, 0 too
-late), and every reply arrived intact.
+Measured (`can_selftest.py`, ports wired together, 4 Dec 2026):
+- `burst`, unpaced, both directions at once on the shared bus: classic 8 bytes at 1M, 2 x 1000 frames, 7319
+  frames/s in all, none lost, in order; FD 64 bytes at 1M/5M BRS, 2 x 500, 6207 frames/s.
+- `window`, classic 8 bytes at 1M, frames/s by echo window: 1: 2816, 2: 4846, **4: 6435** (stock: 6550), 8: 6758,
+  16: 6755. Echo latency median 0.34 ms at window 1.
+- `noack`: error warning, error passive, then the restart after 1 s; GetStatus afterwards shows PSR 0x070F.
+- USB.15: 38 holds during the run, 0 skips, 0 too late.
 
-Size: 27 KB of flash, 7 KB of RAM.
+Measured (`crosswire_test.py`, kernel driver, 4 Dec 2026), frames/s with the kernel's echo window of 4:
+- one direction: classic 8 bytes at 1M 6286 / 6315; FD 64 bytes BRS 1M/5M 5641 / 5639;
+- both directions at once (one shared bus): classic 2 x 3323, FD 2 x 2893;
+- legacy mode (`tx_echo=0`, no echoes): classic 1584, FD both ways 2 x 779 (paced by the driver's model of the
+  stock firmware, not by this firmware);
+- USB.15: 58 holds, 0 skips, 0 too late.
+
+Size: 50 KB of flash, 40 KB of RAM.
 
 ## Milestones
 
 1. **`wscanfd` binds to the device.** Framing and checksum, handshake (0x8001), device info (0x8005, with the serial
    number from the EEPROM), close (0x800A). The kernel then logs the serial number and the versions.
 2. **CAN with today's protocol.** InitCAN (0x8002), StartCAN (0x8003), Transmit (0x8004), ResetCAN (0x8009) and the
-   filter command (0x800B, accept-all first), as the kernel driver uses them; ClearBuffer (0x800C) and GetStatus
-   (0x800D), which the Python library uses. Received frames and echoes on 0x82/0x83.
+   filter command (0x800B, accept-all first), as the kernel driver uses them; ClearBuffer (0x800C), GetStatus
+   (0x800D) and GetPara (0x800E), which the Python library uses. Received frames and echoes on 0x82/0x83.
 3. **The host tests pass**, with the two CAN ports wired together. Run them with
    `~/Workspace/Projects/waveshare-usb-can-fd-linux/.venv/bin/python`:
    - `can_selftest.py`: 37 tests (location in `rust-embassy.md`, "What carries over unchanged").
@@ -208,7 +232,8 @@ What's known so far. Details of the protocol are in `protocol-and-firmware.md`.
 
 - **InitCAN's bit timing** is given as prescaler and segment values for a **60 MHz CAN clock**. With the HAL: main
   clock 180 MHz, `can::Config.can_clock_hz = 60_000_000`.
-- **CAN FD frames use the non-ISO format** (`can::Config.non_iso = true`), as `wscanfd` expects today.
+- **Non-ISO CAN FD follows InitCAN's flag** (byte 30, `0x80`): `wscanfd` sets it when the interface is configured
+  with `fd-non-iso on` (it offers both formats), the Python library with `non_iso=True`.
 - **Handshake:** `wscanfd` sends a 32-byte challenge and doesn't check the reply, so any 32-byte reply works.
 - **Device info:** report firmware version 0x0213 or higher: `wscanfd` turns on echo mode from 0x0213
   (`WS_FW_ECHO_MIN`).
@@ -345,8 +370,11 @@ frame is taken from the FIFO (simple, but adds the interrupt latency as jitter).
 
 - **How much of goal 2 `wscanfd` gets** beyond echo-on-ACK and GetStatus, now that `gs-usb` is where it happens.
   Probably only what's cheap to add on both sides.
-- **Module layout.** So far: one module per host interface (`wscanfd/`, with `proto.rs` for the pure protocol
-  code), `serial_number.rs`. Still to come: `can_chan`, one task per CAN channel, shared by both interfaces.
+- **Module layout.** One module per host interface (`wscanfd/`, with `proto.rs` for the pure protocol code),
+  `can_chan.rs` (one task per CAN channel, shared by both interfaces), `serial_number.rs`.
+- **Bit rates that don't divide 60 MHz exactly** are refused (InitCAN logs it, the channel doesn't start): the
+  HAL's `BitTiming` takes a bit rate, and `mcan` derives the prescaler from it. A HAL constructor that takes the
+  prescaler (writing NBTP/DBTP itself) would accept every timing the host can send. Standard rates are fine.
 - **The command task sends replies itself** (it waits for the host to read each one before reading 0x01 again).
   That's fine for commands. Once Transmit frames share 0x01 (milestone 2), a reply the host doesn't read would
   stall TX too: decide then whether replies go through their own task.

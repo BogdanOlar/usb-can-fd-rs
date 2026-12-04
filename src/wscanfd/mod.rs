@@ -1,8 +1,10 @@
 //! The `wscanfd` host interface: the USB device the Linux `wscanfd` driver binds to, and its commands.
 //!
-//! Endpoints (all bulk, 512 bytes): 0x01 OUT commands, 0x81 IN replies, 0x82/0x83 IN received frames and echoes for
-//! CAN1/CAN2. 0x81 is armed only when a reply is ready; 0x82/0x83 aren't armed at all yet (milestone 2), so the host
-//! gets NAKs there.
+//! Endpoints (all bulk, 512 bytes): 0x01 OUT commands and frames to send, 0x81 IN replies, 0x82/0x83 IN received
+//! frames and echoes for CAN1/CAN2. An IN endpoint is armed only when it has something to send: replies on 0x81,
+//! records on 0x82/0x83 (as many whole records as fit in 511 bytes). Otherwise the host gets NAKs.
+//!
+//! While a channel's queue of frames to send is full, 0x01 isn't read: the host waits (NAKs), nothing is dropped.
 
 pub mod proto;
 
@@ -13,6 +15,7 @@ use embassy_usb::{Builder, UsbDevice};
 use lpc54616_hal::{peripherals, usb};
 use static_cell::ConstStaticCell;
 
+use crate::can_chan::{self, CHANNELS, Ctrl, Event, Response, TxRequest};
 use crate::serial_number;
 
 /// Bulk max packet size on every endpoint (high speed).
@@ -23,8 +26,6 @@ const HW_VERSION: u16 = 0x0200;
 /// Firmware version reported in the device info reply. `wscanfd` turns on echo mode from 0x0213; 3.xx tells this
 /// firmware apart from the original 2.xx.
 const FW_VERSION: u16 = 0x0300;
-/// CAN channels.
-const CHANNELS: u8 = 2;
 
 type UsbDriver = usb::Driver<'static, peripherals::USB1>;
 type EpOut = <UsbDriver as embassy_usb::driver::Driver<'static>>::EndpointOut;
@@ -65,19 +66,21 @@ pub fn start(spawner: Spawner, driver: UsbDriver, serial: [u8; serial_number::LE
     let mut alt = interface.alt_setting(0xFF, 0, 0, None);
     let reply_in = alt.endpoint_bulk_in(Some(EndpointAddress::from_parts(1, Direction::In)), MPS);
     let cmd_out = alt.endpoint_bulk_out(Some(EndpointAddress::from_parts(1, Direction::Out)), MPS);
-    let _can1_in = alt.endpoint_bulk_in(Some(EndpointAddress::from_parts(2, Direction::In)), MPS);
-    let _can2_in = alt.endpoint_bulk_in(Some(EndpointAddress::from_parts(3, Direction::In)), MPS);
+    let can1_in = alt.endpoint_bulk_in(Some(EndpointAddress::from_parts(2, Direction::In)), MPS);
+    let can2_in = alt.endpoint_bulk_in(Some(EndpointAddress::from_parts(3, Direction::In)), MPS);
     drop(function);
     let device = builder.build();
 
     let info = proto::DeviceInfo {
         hw_version: HW_VERSION,
         fw_version: FW_VERSION,
-        channels: CHANNELS,
+        channels: CHANNELS.len() as u8,
         serial,
     };
     spawner.spawn(usb_task(device).unwrap());
     spawner.spawn(command_task(cmd_out, reply_in, info).unwrap());
+    spawner.spawn(records_task(can1_in, 0).unwrap());
+    spawner.spawn(records_task(can2_in, 1).unwrap());
 }
 
 #[embassy_executor::task]
@@ -114,7 +117,7 @@ async fn command_task(mut out: EpOut, mut reply: EpIn, info: proto::DeviceInfo) 
                     }
                 };
                 at += used;
-                if let Some(len) = handle(&pkt, &info, &mut tx[proto::HEADER_LEN..]) {
+                if let Some(len) = handle(&pkt, &info, &mut tx[proto::HEADER_LEN..]).await {
                     let total = proto::frame_in_place(tx, pkt.cmd, len);
                     // Replies are shorter than 512 bytes: never a zero-length packet.
                     if let Err(e) = reply.write_transfer(&tx[..total], false).await {
@@ -132,12 +135,21 @@ async fn command_task(mut out: EpOut, mut reply: EpIn, info: proto::DeviceInfo) 
 }
 
 /// Handles one command. Writes the reply's payload to `out` and returns its length, or `None` for no reply.
-fn handle(pkt: &proto::Packet<'_>, info: &proto::DeviceInfo, out: &mut [u8]) -> Option<usize> {
+async fn handle(pkt: &proto::Packet<'_>, info: &proto::DeviceInfo, out: &mut [u8]) -> Option<usize> {
+    let p = pkt.payload;
+    let reply = |out: &mut [u8], r: &[u8]| {
+        out[..r.len()].copy_from_slice(r);
+        Some(r.len())
+    };
     match pkt.cmd {
+        proto::cmd::TRANSMIT => {
+            transmit(p).await;
+            None
+        }
         proto::cmd::OPEN => {
             info!("wscanfd: open");
             let out: &mut [u8; proto::OPEN_LEN] = (&mut out[..proto::OPEN_LEN]).try_into().unwrap();
-            proto::open_reply(pkt.payload, out);
+            proto::open_reply(p, out);
             Some(proto::OPEN_LEN)
         }
         proto::cmd::DEVICE_INFO => {
@@ -148,16 +160,197 @@ fn handle(pkt: &proto::Packet<'_>, info: &proto::DeviceInfo, out: &mut [u8]) -> 
         }
         proto::cmd::CLOSE => {
             info!("wscanfd: close");
-            out[..2].copy_from_slice(&proto::CLOSE_REPLY);
-            Some(2)
+            for chan in &CHANNELS {
+                chan.control(Ctrl::Close).await;
+            }
+            reply(out, &proto::CLOSE_REPLY)
+        }
+        proto::cmd::INIT_CAN => {
+            match proto::parse_init(p) {
+                Some(i) if (i.channel as usize) < CHANNELS.len() => {
+                    if let Some(m) = i.unknown_mode {
+                        warn!(
+                            "wscanfd: CAN{}: mode {} not supported, normal mode instead",
+                            i.channel + 1,
+                            m
+                        );
+                    }
+                    let config = can_chan::Config {
+                        nominal: timing(i.nominal),
+                        data: i.fd.then(|| timing(i.data)),
+                        listen_only: i.listen_only,
+                        non_iso: i.non_iso,
+                    };
+                    CHANNELS[i.channel as usize].control(Ctrl::Init(config)).await;
+                }
+                _ => warn!("wscanfd: bad InitCAN {=[u8]:02x}", p),
+            }
+            reply(out, &proto::EMPTY_REPLY)
+        }
+        proto::cmd::START_CAN => {
+            if let Some(chan) = channel(proto::start_channel(p), "StartCAN") {
+                chan.control(Ctrl::Start).await;
+            }
+            reply(out, &proto::EMPTY_REPLY)
+        }
+        proto::cmd::RESET_CAN => {
+            if let Some(chan) = channel(proto::channel_at_4(p), "ResetCAN") {
+                chan.control(Ctrl::Reset).await;
+            }
+            reply(out, &proto::OK_REPLY)
+        }
+        proto::cmd::CLEAR_BUFFER => {
+            if let Some(chan) = channel(proto::channel_at_4(p), "ClearBuffer") {
+                chan.control(Ctrl::Clear).await;
+            }
+            reply(out, &proto::OK_REPLY)
+        }
+        proto::cmd::FILTER => {
+            if proto::filter_accept_all(p).is_none() {
+                warn!("wscanfd: only accept-all filters are supported; still accepting all");
+            }
+            reply(out, &proto::FILTER_REPLY)
+        }
+        proto::cmd::GET_STATUS => {
+            let ch = proto::channel_at_4(p).unwrap_or(0);
+            let (rx, tx, psr) = match channel(Some(ch), "GetStatus") {
+                Some(chan) => match chan.control(Ctrl::Status).await {
+                    Response::Status(s) if s.config.is_some() => (s.rx, s.tx, s.psr),
+                    _ => (0, 0, 0),
+                },
+                None => (0, 0, 0),
+            };
+            let out: &mut [u8; proto::STATUS_LEN] = (&mut out[..proto::STATUS_LEN]).try_into().unwrap();
+            proto::status_reply(ch, rx, tx, psr, out);
+            Some(proto::STATUS_LEN)
+        }
+        proto::cmd::GET_PARA => {
+            let mut channels = [None, None];
+            for (slot, chan) in channels.iter_mut().zip(&CHANNELS) {
+                if let Response::Status(s) = chan.control(Ctrl::Status).await {
+                    *slot = s.config.map(|c| proto::ParaChannel {
+                        listen_only: c.listen_only,
+                        nominal: proto_timing(c.nominal),
+                        data: c.data.map(proto_timing),
+                    });
+                }
+            }
+            let out: &mut [u8; proto::PARA_LEN] = (&mut out[..proto::PARA_LEN]).try_into().unwrap();
+            proto::para_reply(&channels, out);
+            Some(proto::PARA_LEN)
         }
         other => {
             warn!(
                 "wscanfd: command {=u16:#06x} not handled ({} bytes), no reply",
                 other,
-                pkt.payload.len()
+                p.len()
             );
             None
         }
     }
+}
+
+/// Queues a frame to send. Waits while the channel's queue is full (the caller then doesn't read 0x01).
+async fn transmit(p: &[u8]) {
+    let Some(t) = proto::parse_transmit(p) else {
+        warn!("wscanfd: bad Transmit ({} bytes)", p.len());
+        return;
+    };
+    let Some(chan) = CHANNELS.get(t.channel as usize) else {
+        warn!("wscanfd: Transmit to channel {}", t.channel);
+        return;
+    };
+    match can_chan::make_frame(t.id, t.extended, t.rtr, t.fd, t.brs, t.len, &t.data) {
+        Some(frame) => chan.tx.send(TxRequest { frame, echo: t.echo }).await,
+        None => warn!("wscanfd: Transmit with a bad frame (id {=u32:#x})", t.id),
+    }
+}
+
+/// The channel a command names, or `None` (logged) if there's no such channel.
+fn channel(ch: Option<u8>, what: &str) -> Option<&'static can_chan::Chan> {
+    let chan = ch.and_then(|c| CHANNELS.get(c as usize));
+    if chan.is_none() {
+        warn!("wscanfd: {=str} for channel {}", what, ch);
+    }
+    chan
+}
+
+fn timing(t: proto::Timing) -> can_chan::Timing {
+    can_chan::Timing {
+        brp: t.brp,
+        sjw: t.sjw,
+        tseg1: t.tseg1,
+        tseg2: t.tseg2,
+    }
+}
+
+fn proto_timing(t: can_chan::Timing) -> proto::Timing {
+    proto::Timing {
+        brp: t.brp,
+        sjw: t.sjw,
+        tseg1: t.tseg1,
+        tseg2: t.tseg2,
+    }
+}
+
+/// Sends channel `idx`'s received frames and echoes on its IN endpoint, as many whole records per transfer as fit
+/// in 511 bytes.
+#[embassy_executor::task(pool_size = 2)]
+async fn records_task(mut ep: EpIn, idx: usize) -> ! {
+    let chan = &CHANNELS[idx];
+    let mut buf = [0u8; proto::MAX_RECORDS_LEN];
+    // An event taken from the queue that didn't fit in the last transfer.
+    let mut pending: Option<Event> = None;
+    loop {
+        ep.wait_enabled().await;
+        loop {
+            let first = match pending.take() {
+                Some(e) => e,
+                None => chan.events.receive().await,
+            };
+            let mut n = write_record(&first, &mut buf);
+            while let Ok(e) = chan.events.try_receive() {
+                if n + proto::record_len(event_frame(&e).is_fd()) > buf.len() {
+                    pending = Some(e);
+                    break;
+                }
+                n += write_record(&e, &mut buf[n..]);
+            }
+            // At most 511 bytes: never a multiple of 512, so never a zero-length packet.
+            if let Err(e) = ep.write_transfer(&buf[..n], false).await {
+                info!("wscanfd: 0x{:02x} {}", 0x82 + idx, e);
+                break;
+            }
+        }
+    }
+}
+
+fn event_frame(e: &Event) -> &lpc54616_hal::can::Frame {
+    match e {
+        Event::Rx { frame, .. } | Event::Echo { frame, .. } => frame,
+    }
+}
+
+/// Writes an event's record to the start of `out`; returns its length.
+fn write_record(e: &Event, out: &mut [u8]) -> usize {
+    use lpc54616_hal::can::Id;
+    let (frame, ts, echo) = match e {
+        Event::Rx { frame, ts } => (frame, *ts, false),
+        Event::Echo { frame, ts } => (frame, *ts, true),
+    };
+    let (id, extended) = match frame.id() {
+        Id::Standard(s) => (s.as_raw() as u32, false),
+        Id::Extended(x) => (x.as_raw(), true),
+    };
+    let f = proto::RecordFrame {
+        id,
+        extended,
+        rtr: frame.is_remote_frame(),
+        fd: frame.is_fd(),
+        brs: frame.bit_rate_switching(),
+        esi: frame.error_state_indicator(),
+        dlc: frame.dlc(),
+        data: frame.data(),
+    };
+    proto::write_record(&f, echo, ts, out)
 }
