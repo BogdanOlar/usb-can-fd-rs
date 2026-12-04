@@ -140,9 +140,13 @@ without the extra byte).
 
 **Milestone 4 is done (5 Dec 2026):** the stock baseline is in "Performance".
 
-**Milestone 5, first round (5 Dec 2026):** a USB race fixed in the HAL, flash prefetch on (HAL), `opt-level = 3`.
-Now at or above stock everywhere except windows 1 and 2 of the window test, where stock's echo doesn't wait for the
-ACK (see "Performance"). Size: 65 KB of flash.
+**Milestone 5 is done (5 Dec 2026, user's call):** a USB race fixed in the HAL, flash prefetch on (HAL),
+`opt-level = 3`. At or above stock everywhere in the benchmark except windows 1 and 2 of the window test, where
+echoing on the ACK costs the frame's bus time in every round trip (see "Performance"). Size: 65 KB of flash. Left for
+later: a larger echo window in `wscanfd` for this firmware (8 instead of 4: we pull ahead of stock from window 4 on),
+and splitting the channel task (~20 us of CPU per frame).
+
+**Next: milestone 6, the `gs-usb` interface.**
 
 **Milestone 2 is written and tested with the Python library and the kernel driver (4 Dec 2026).**
 `can_selftest.py`: all 37 pass (5 Dec 2026, after GetPara (0x800E) was added for its `para` test; user's decision).
@@ -202,7 +206,7 @@ Size (4 Dec, `opt-level = "s"`): 50 KB of flash, 40 KB of RAM.
 4. **Stock baseline.** Flash the original firmware back (restore script, see "Recovery"), run the benchmark
    (see "Performance"), then flash this firmware again. Can happen any time before milestone 5, the earlier the
    better.
-5. **Throughput** above stock (goal 1), with `wscanfd`.
+5. **Throughput** above stock (goal 1), with `wscanfd`. Done 5 Dec 2026 (see "State").
 6. **`gs-usb` interface (the target):** both channels, CAN FD, echo, error frames, bus-error reporting, state,
    timestamps (goal 2), and at least the throughput reached with `wscanfd`. Then `gs-usb` becomes the default
    feature.
