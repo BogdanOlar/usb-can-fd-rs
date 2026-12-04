@@ -1,0 +1,41 @@
+[package]
+name = "waveshare-usb-can-fd-rs"
+version = "0.1.0"
+edition = "2024"
+description = "Rust/Embassy firmware for the Waveshare USB-CAN-FD-B (LPC54616): faster, with better error reporting"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+# The board's chip (LPC54616J512BD100) is the HAL's default chip feature. `memory-x`: the HAL's memory.x (boot header
+# at 0x0, flash from 0x200, SRAM0 + SRAM1 96 KB) until this firmware needs its own (SRAMX, SRAM2/3).
+lpc54616-hal = { path = "../lpc54616-hal", features = ["defmt", "embassy", "time-driver-ctimer4", "memory-x"] }
+cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7.5"
+defmt = "1.0"
+defmt-rtt = "1.0"
+panic-probe = { version = "1.0", features = ["print-defmt"] }
+embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread", "defmt"] }
+embassy-time = { version = "0.5.1", features = ["defmt"] }
+embassy-usb = { version = "0.6", features = ["defmt"] }
+static_cell = "2.1"
+
+[profile.release]
+codegen-units = 1
+debug = 2
+debug-assertions = false
+incremental = false
+lto = "fat"
+opt-level = "s"
+overflow-checks = false
+
+[profile.dev]
+opt-level = "s"
+
+# The host interface: exactly one.
+[features]
+default = ["wscanfd"]
+# The protocol of the Linux `wscanfd` driver (USB 04d8:0053): the stepping stone, default until gs-usb works.
+wscanfd = []
+# The gs_usb protocol (USB 1d50:606f), for the mainline Linux `gs_usb` driver: the target (not written yet).
+gs-usb = []

@@ -1,0 +1,337 @@
+# waveshare-usb-can-fd-rs: context for working on this repo
+
+Firmware for the **Waveshare USB-CAN-FD-B**, a dual-channel isolated USB to CAN FD adapter built around an NXP
+**LPC54616J512BD100** (Cortex-M4F, LQFP100). Written in Rust with Embassy, on our own HAL. The host side is Linux:
+the mainline `gs_usb` driver, reached by way of the `wscanfd` driver (see "Host interfaces").
+
+## Goals
+
+In order of priority:
+
+1. **More throughput than the stock firmware.** First match it, then beat it (numbers in "Performance").
+2. **Tell the host what really happened on the bus.** A CAN tool is only useful if the user can trust what it
+   reports. The host should be able to tell:
+   - whether a frame it sent was **ACKed**, or was dropped, and why: nobody ACKed it in time, the controller went
+     bus-off, the channel was reset or its queue cleared. An ACK means at least one node received the frame without
+     errors, not that the node it was meant for did: it's the strongest guarantee CAN gives, so report it, but call
+     it "ACKed", never "delivered";
+   - the **bus state** and when it changes: error active, error warning, error passive, bus-off, recovered;
+   - the **error counters** (TEC, REC);
+   - **protocol errors** as they happen, for the nominal and the data phase: stuff, form, ACK, bit 0, bit 1, CRC;
+   - **lost frames:** received frames dropped because a FIFO or queue was full, on the adapter or in the
+     controller;
+   - **when** each frame was received: accurate timestamps (see "Timestamps").
+3. **Work with Linux hosts** through the mainline `gs_usb` driver, so users need nothing out of tree. On the way
+   there, the `wscanfd` driver (see "Host interfaces"). Other host software is not a target.
+
+## Host interfaces
+
+One per build, chosen by a crate feature; `build` fails with a message on zero or two.
+
+| Feature | Host driver | State |
+|---|---|---|
+| `gs-usb` | `gs_usb`, in mainline Linux, USB ID 1d50:606f | **the target**; not written yet (fails to build with a message) |
+| `wscanfd` (default for now) | `wscanfd` (the user's own, out of tree), USB ID 04d8:0053 | a stepping stone; being written |
+
+`wscanfd` stays the default until `gs-usb` works; then the default switches to `gs-usb`.
+
+- **`wscanfd`** is a stepping stone: its driver exists and works with today's protocol, so the CAN, USB and
+  throughput work can be tested end to end before the `gs_usb` protocol is written. Everything below the protocol
+  (channel tasks, queues, echo on TX event, timeouts, the USB side) carries over to `gs-usb`. Its protocol may change where goal 1 needs it, with `wscanfd` changing
+  alongside. Goal 2 goes only as far as the protocol carries it today (echo on ACK, GetStatus), plus small additions
+  if they're cheap.
+- **`gs-usb`** is the interface that matters, and where goal 2 happens. SocketCAN already defines most of it, and `gs_usb` passes it through: TX
+  echo when a frame was sent, bus-state changes (warning, passive, bus-off, restart) as error frames, protocol
+  errors through bus-error reporting, TEC/REC (`ip -details -statistics`), CAN FD and hardware timestamps. Users
+  need no out-of-tree driver, and every SocketCAN tool (`candump`, `cangen`, …) sees the errors. It also keeps
+  Waveshare's protocol out of the hard parts of this repo.
+  - USB ID **1d50:606f**, candleLight's, as many gs_usb-compatible firmwares use (user, 4 Dec 2026): `gs_usb`
+    binds to it on every kernel, nothing to set up on the host.
+  - The protocol has no formal specification: Linux's `drivers/net/can/usb/gs_usb.c` defines it, and the
+    candleLight firmware (`candleLight_fw`) is the usual reference device. Another LPC54616 device speaks it: the
+    CANtact Pro (LinkLayer Labs).
+
+### What `gs_usb` covers (read in mainline `gs_usb.c` and `can/error.h`, 4 Dec 2026)
+
+| Goal 2 item | Through `gs_usb` |
+|---|---|
+| Sent frame ACKed | **Yes.** Echo after the TX event; the driver counts `tx_packets` and returns the frame to the sending socket. With hardware timestamps the echo carries the transmit time. |
+| Sent frame dropped, and why | **No (main gap).** An echo has no failure flag: every echo counts as sent. Not echoing leaks the slot until the interface restarts, and there are only 10 per channel (`GS_MAX_TX_URBS`). |
+| Bus state, restarts | **Yes:** error frames (`CAN_ERR_CRTL_*`, `CAN_ERR_BUSOFF`, `CAN_ERR_RESTARTED`, sent as classic frames); the driver also updates the interface state and statistics. |
+| TEC, REC | **Yes:** in error frames (`CAN_ERR_CNT`), and on request (`GS_USB_BREQ_GET_STATE`, feature `GET_STATE`). |
+| Protocol errors | **Yes**, with bus-error reporting on (`BERR_REPORTING`): bit, form, stuff, bit 0/1, ACK, CRC location, and whether it happened while sending (`CAN_ERR_PROT_TX`). **Gap:** no field for nominal vs data phase. |
+| Lost received frames | **Partly:** one overflow flag (`GS_CAN_FLAG_OVERFLOW`) becomes an RX-overflow error frame; no count, no "where". |
+| Receive timestamps | **Yes:** 32-bit microseconds (`HW_TIMESTAMP`), extended to 64 bits by the driver. |
+
+- **No host-triggered restart:** the driver has no `do_set_mode`, so `ip link … restart` and `restart-ms` don't
+  work. Bus-off recovery is the firmware's policy (recover, then send `CAN_ERR_RESTARTED`). Decide and document it.
+- **Dropped frames until upstream changes:** send an error frame naming the cause (`CAN_ERR_ACK`, `CAN_ERR_BUSOFF`,
+  …) just before the frame's echo. Applications that read error frames get the reason, but the frame still counts as
+  sent: document that it isn't exact.
+- **The fix: an upstream patch to `gs_usb`** (milestone 7). A new feature bit with which the device marks an echo
+  as failed, with a reason; the driver then frees the frame and counts `tx_errors`/`tx_aborted`, as other SocketCAN
+  drivers do.
+- **Throughput limits from the host driver:** one frame per USB transfer each way (no packing, unlike `wscanfd`),
+  about 32 000 transfers/s for both channels at the bus limit with echoes; at most 10 frames in flight per channel,
+  about 1.2 ms of bus time for classic 8-byte frames at 1 Mbit/s, enough to keep the bus busy. Short FD frames at
+  high data rates get closer to that limit: measure.
+
+### USB.15 with `gs_usb`: raise the LPC546xx quirk flag
+
+The device reports its features in the `bt_const` reply (`GS_USB_BREQ_BT_CONST`, field `feature`). Bit 9,
+`GS_CAN_FEATURE_REQ_USB_QUIRK_LPC546XX` (in mainline since Linux 5.17, Dec 2021), makes the host add one byte to every
+frame it sends (`classic_can_quirk`, `canfd_quirk`). **Without it every frame triggers USB.15:** the header is 12
+bytes, so a classic frame is 20 bytes and an FD frame 76, both 4 more than a multiple of 8. With it they're 21 and
+77.
+
+So: **report bit 9, and keep the HAL's workaround on.** The flag keeps the workaround from ever triggering on frames
+(no holds, no skips: full speed); the workaround still covers kernels older than 5.17, host software that ignores the
+flag, and control transfers with such lengths (e.g. the 20-byte bit timing request). Check on the board that
+`usb::usb15_stats` stays at zero holds during frame traffic. The firmware must accept both frame sizes (with and
+without the extra byte).
+
+## Rules for this repo
+
+- **This repo may become public. Write code, comments, docs and commit messages as if it were.**
+- Describe the protocol only as far as this firmware needs it. Don't document or discuss other parts of Waveshare's
+  firmware or software (commands this firmware doesn't implement, how their software works inside, their design
+  choices). The private documentation folder (below) is where those notes stay.
+- In the `wscanfd` interface, implement only the commands `wscanfd` uses (see "Milestones"). The protocol notes list
+  more: those are out of scope.
+- **Never write the EEPROM.** It holds the adapter's serial number, and there's no way to restore it from this
+  repo. Read it only as "Reading the serial number from the EEPROM" describes. No command, debug path or test may
+  write it.
+
+## Decisions
+
+| Topic | Decision |
+|---|---|
+| Location (user, 4 Dec 2026) | Own repo next to the HAL; the HAL is a path dependency. |
+| Licence (user, 4 Dec 2026) | MIT OR Apache-2.0, as the HAL and PAC. |
+| Goals (user, 4 Dec 2026) | Throughput first, error reporting second, Linux host compatibility third. |
+| Host interfaces (user, 4 Dec 2026) | `gs_usb` is the target, `wscanfd` the milestone on the way; one per build, by crate feature. |
+| `gs-usb` USB ID (user, 4 Dec 2026) | 1d50:606f (candleLight's). |
+
+## Where things are
+
+- **`~/Workspace/Projects/lpc54616-hal`**: our HAL. It provides clocks, GPIO, a CTIMER time driver, CAN (`can::Can`,
+  built on the `mcan` crate) and the USB1 high-speed device driver (`usb::Driver`, for embassy-usb). Read its
+  `CLAUDE.md` first: board traps, driver internals, test results.
+  - A bug in the HAL is fixed in the HAL; a register problem in the PAC (`~/Workspace/Projects/lpc54616-pac`).
+    Never work around either one here.
+- **`~/Workspace/Projects/waveshare-usb-can-fd-linux`** (branch `Waveshare-USB-CAN-FD-B`): the host side.
+  - `kernel/wscanfd.c`: the SocketCAN driver. Its header comment lists what it works around today; several of those
+    workarounds become unnecessary with this firmware (see "Design").
+  - `wscanfd/`: the Python library (`protocol.py`, `device.py`), used by the tests.
+  - `tools/crosswire_test.py`, a `.venv` with pyusb.
+  - The `wscanfd` module is loaded on this machine, so it claims 04d8:0053 as soon as the device enumerates.
+- **`/home/bogdan/Workspace/Doc/Wavweshare USB-CAN-FD-B/project/`**: private documentation folder, not for
+  publication.
+  - `protocol-and-firmware.md`: the protocol (frame layouts, records, replies).
+  - `usb-descriptors.txt`, `hardware.md` (board, pins, LEDs), `traces/` (USB captures).
+  - `rust-embassy.md`: the Rust project's planning notes; "What carries over unchanged" says where the host test
+    scripts are. Add new findings there too.
+  - `firmware-backup/README.md`: where the original firmware images and the restore script are.
+
+## State (4 Dec 2026)
+
+**Milestone 0: the scaffold builds without warnings (feature `wscanfd`). Committed, not flashed yet.**
+
+`src/main.rs` sets the clock to 180 MHz from the crystal, turns the PWR LED red, and presents the USB device (see
+"The USB device"). OUT transfers on 0x01 are logged (first 16 bytes) and dropped; the IN endpoints are never armed,
+so the host only gets NAKs.
+
+The HAL's boot header (vector checksum, ECRP `0xFFFFFFFF`) is at 0x0 and the vector table at 0x200.
+
+What the first flash should show: the device enumerates at high speed as 04d8:0053, `wscanfd` binds to it, and the
+driver's first command (the handshake) appears in the log and then times out. Milestone 1 starts from there.
+
+## Milestones
+
+1. **`wscanfd` binds to the device.** Framing and checksum, handshake (0x8001), device info (0x8005, with the serial
+   number from the EEPROM), close (0x800A). The kernel then logs the serial number and the versions.
+2. **CAN with today's protocol.** InitCAN (0x8002), StartCAN (0x8003), Transmit (0x8004), ResetCAN (0x8009) and the
+   filter command (0x800B, accept-all first), as the kernel driver uses them; ClearBuffer (0x800C) and GetStatus
+   (0x800D), which the Python library uses. Received frames and echoes on 0x82/0x83.
+3. **The host tests pass**, with the two CAN ports wired together. Run them with
+   `~/Workspace/Projects/waveshare-usb-can-fd-linux/.venv/bin/python`:
+   - `can_selftest.py`: 37 tests (location in `rust-embassy.md`, "What carries over unchanged").
+   - wscanfd repo `tools/crosswire_test.py`: 18 tests. `noack` expects an echo for a frame nobody ACKed; with this
+     firmware it fails, as intended (see "Echo"), until the test changes.
+4. **Stock baseline.** Flash the original firmware back (restore script, see "Recovery"), run the benchmark
+   (see "Performance"), then flash this firmware again. Can happen any time before milestone 5, the earlier the
+   better.
+5. **Throughput** above stock (goal 1), with `wscanfd`.
+6. **`gs-usb` interface (the target):** both channels, CAN FD, echo, error frames, bus-error reporting, state,
+   timestamps (goal 2), and at least the throughput reached with `wscanfd`. Then `gs-usb` becomes the default
+   feature.
+7. **Upstream `gs_usb` patch:** a feature bit for failed echoes, with a reason (see "What `gs_usb` covers").
+8. The LEDs.
+
+Later, if the repo goes public: a way to update the firmware without a J-Link, e.g. our own USB DFU mode.
+
+## The USB device (`wscanfd`)
+
+`wscanfd` binds to VID:PID **04d8:0053**, interface 0, and checks for bulk endpoints 0x01, 0x81, 0x82 and 0x83.
+Everything else is free to change. The scaffold keeps the original device's other details (`usb-descriptors.txt`):
+bcdDevice 1.00, strings "NXP SEMICONDUCTORS" / "USB CANFD DEBUG", 500 mA, one vendor interface (class 0xFF), no
+serial string descriptor.
+
+The adapter's serial number is stored in the chip's EEPROM, and the device info reply reports it. **The EEPROM is
+read-only for this firmware: never write it, and never call anything that might** (see "Reading the serial number
+from the EEPROM"). The same serial number could also go into a serial string descriptor, so udev can tell two
+adapters apart; that only needs reading it before the USB device is built.
+
+| Endpoint | Direction | Use |
+|---|---|---|
+| 0x01 | OUT | commands, and CAN frames to send on either channel |
+| 0x81 | IN | command replies |
+| 0x82 | IN | CAN1: received frames and echoes |
+| 0x83 | IN | CAN2: received frames and echoes |
+
+All bulk, 512 bytes. The original device also has a second OUT endpoint, 0x02, which `wscanfd` doesn't use: left out.
+
+## Design (`wscanfd`)
+
+What's known so far. Details of the protocol are in `protocol-and-firmware.md`.
+
+- **InitCAN's bit timing** is given as prescaler and segment values for a **60 MHz CAN clock**. With the HAL: main
+  clock 180 MHz, `can::Config.can_clock_hz = 60_000_000`.
+- **CAN FD frames use the non-ISO format** (`can::Config.non_iso = true`), as `wscanfd` expects today.
+- **Handshake:** `wscanfd` sends a 32-byte challenge and doesn't check the reply, so any 32-byte reply works.
+- **Device info:** report firmware version 0x0213 or higher: `wscanfd` turns on echo mode from 0x0213
+  (`WS_FW_ECHO_MIN`).
+- **Idle RX endpoints NAK.** While 0x82/0x83 have nothing to send, the IN isn't armed, so the host's request waits
+  until there's data. The original firmware answered every poll at once with 8 zero bytes, which made `wscanfd` pace
+  its polling with a timer (`idle_poll_us`, 1 ms by default): received frames after an idle period wait up to that
+  long. With NAKs, a request is always pending and data goes out as soon as it exists. `wscanfd` should cope as it
+  is (an idle answer just never comes); check it, then simplify the driver.
+- **Replies:** 0x81 is armed only when a reply is ready.
+- **Received frames:** an IN transfer carries whole records and at most 511 bytes, so it's never a multiple of 512
+  and never needs a zero-length packet. Pack as many records into one transfer as are waiting: that's what keeps
+  the USB side fast.
+- **Echo** (requested per frame by its `transmit_type`): sent only when the M_CAN reports the frame as transmitted,
+  i.e. another node ACKed it. `wscanfd` releases the frame's socket buffer on the echo, so the echo now means
+  "ACKed". HAL: `CanTx::write_marked`, then `CanTxEvents::read` (the marker matches the event to the frame).
+- **Frames nobody ACKs:** after 1 s without an ACK, restart the controller and drop the frames in flight (no echo).
+  An embassy-time timer, not the hardware watchdog (WWDT). Telling the host about each dropped frame is goal 2:
+  fully in `gs-usb`, in `wscanfd` only if it's cheap.
+- **Frames in flight:** limit how many frames are in the M_CAN at once. The HAL sends in write order
+  (`can::Config.tx_order` defaults to `TxOrder::Fifo`); the limit keeps down what the 1 s timeout has to drop, but
+  too small a limit costs throughput: measure.
+- **USB backpressure:** while the queue of frames to send is full, don't read 0x01. The host then gets NAKs and
+  waits; nothing is dropped.
+- **Single shot** (no automatic retransmission, also requested per frame): the M_CAN can only turn retransmission
+  off for the whole controller (CCCR.DAR), not per frame. Ignored for now.
+- **GetStatus** reports the M_CAN's real protocol status (PSR) and error counters.
+- Not done yet: ID-range filters (only accept-all), the ESI bit on sent frames.
+
+## Erratum USB.15
+
+The chip has a USB bug: after an OUT transfer whose length is 4 more than a multiple of 8, the next IN transfer on
+any endpoint can lose its first byte (it becomes 0). Some of this protocol's commands have such lengths, and every
+reply and record starts with a fixed byte, so this would corrupt them.
+
+**The HAL's USB driver works around it** (`usb::Config.usb15`, default `HoldAndSkip`). On the board it fixed all 288
+affected transfers, including INs that were armed before the OUT arrived.
+
+Still to check with real traffic: commands arriving while received frames are being sent (e.g. GetStatus polling
+during CAN traffic). `usb::usb15_stats` counts the workaround's actions; its `skips_too_late` must stay 0. Since the
+protocol may change (goal 3), padding commands to a safe length is another way out.
+
+## Reading the serial number from the EEPROM
+
+The serial number is in the EEPROM, which **must never be written**. To read it:
+
+1. Turn on the EEPROM's clock (AHBCLKCTRL) and power (PDRUNCFG `PD_EEPROM`), then wait about 200 us.
+2. Set `CLKDIV` to `ceil(core clock / 1.5 MHz) - 1`, and `RWSTATE` to RPHASE1 = 15 - 1, RPHASE2 = 8 - 1.
+3. Read 5 words from **`0x4010_8100`** (page 2). Each word has its bytes reversed ("CBSU" is "USBC"); replace
+   unprintable bytes with 0.
+
+The NXP SDK's `EEPROM_Init` issues a program command: don't port it. The HAL has the `EEPROM` singleton but no
+driver yet. A small read-only driver belongs in the HAL (its driver plan lists one), not register writes here.
+
+## Performance
+
+Measured on the stock firmware with classic 8-byte frames at 1 Mbit/s:
+
+- About **6550 frames/s** in `can_selftest.py window`: 4 frames in flight, each waiting for its echo. This test is
+  limited by the round trip (host USB scheduling and driver latency), so it improves only by answering sooner, or
+  with more frames in flight.
+- The bus limit for these frames is about 8000 frames/s per channel.
+- Not measured yet: stock's throughput for an unpaced burst, both directions at once. That's the number that shows
+  the firmware's own limit (milestone 4).
+
+**The benchmark** (write it down once, before measuring stock, so every later run is comparable): the tool and its
+exact command line, then for each case frames/s per direction, lost frames and errors:
+- classic 8-byte frames at 1 Mbit/s and CAN FD 64-byte frames at 1/5 Mbit/s with BRS;
+- one direction, then both directions at once;
+- unpaced bursts, and the window test above.
+
+Why Embassy should do better: no threads and no context switches. A USB transfer completes in an interrupt, wakes a
+task, and the data is copied once. Levers if it isn't enough:
+- NAKing idle endpoints (see "Design"), so received data never waits for the host's next poll;
+- more frames in flight; several records per IN transfer; several frames per OUT transfer (a protocol change);
+- hot code in SRAMX (32 KB, no wait states; flash at 180 MHz has wait states). That needs our own `memory.x`
+  instead of the HAL's `memory-x` feature; see `rust-embassy.md`;
+- double-buffered USB endpoints, once embassy-usb-driver has the allocation hooks (HAL `CLAUDE.md`, "USB").
+
+## Workflow
+
+- **Build:** `cargo build --release` and `cargo clippy --release` must stay free of warnings.
+- **Run:** `cargo run --release` flashes the board with probe-rs and shows the defmt log over RTT. As in the HAL,
+  run it in the background with the output going to a file, and read the file afterwards.
+- **Flashing:** ask the user before the first flash of each session. The HAL's permission to flash covers only its
+  own examples, and this repo has no `.claude/settings.local.json` yet.
+- **There is only one board.** Nothing that could brick it, and don't try to reproduce hangs. Never touch the EEPROM
+  or the ECRP word.
+- **Recovery:**
+  - Back to the original firmware: the restore script in the documentation folder's `firmware-backup/README.md`
+    (J-Link).
+  - If a firmware wedges the bus so probe-rs can't attach: the J-Link procedure in the HAL's `CLAUDE.md`, "State".
+- **Host setup:** udev rules `70-wscanfd.rules` (04d8:0053) and `71-embassy-testusb.rules` (c0de:cafe, the HAL's
+  loopback example). pyusb is in the wscanfd repo's `.venv`.
+- **Commits:** only when the user asks. Short imperative messages, optionally prefixed with the area (`USB: …`,
+  `Proto: …`).
+- Keep this file current: state, milestones, findings.
+
+## The HAL calls this firmware needs
+
+- **Clocks:** `lpc54616_hal::init(config)` with
+  `config.clocks = ClockConfig::pll(PllSource::ClkIn(ClkIn::Crystal(12_000_000)), 180_000_000)`.
+- **USB:** `usb::Driver::new(p.USB1, p.USBHSH, Irqs, usb::Config::default())`, with
+  `USB1 => usb::InterruptHandler<peripherals::USB1>` in `bind_interrupts!`. Example: the HAL's
+  `examples/usb_loopback.rs`.
+- **CAN:** `can::Can::new(p.CAN0, p.PIO1_2, p.PIO1_3, Irqs, &mut message_ram, config)`, which returns
+  `Result<Can, ConfigError>`, with `CAN0_IRQ0 => can::InterruptHandler<peripherals::CAN0>` in `bind_interrupts!`.
+  The `MessageRam` must not cross a 64 KB boundary. `split()` gives `tx`, `rx`, `tx_events` and `properties`.
+  Exact signatures: the HAL's `src/can/driver.rs`.
+  - **Changing the configuration (InitCAN, ResetCAN) means dropping the `Can` and building a new one** from
+    `reborrow()`ed singletons. The task layout has to allow that, e.g. one task per channel that owns its `Can` and
+    takes commands from an `embassy-sync` channel. The HAL's `examples/can_async.rs` drops and rebuilds a `Can`.
+- **Errors (goal 2):** `properties` has `bus_state()` (`BusState::{ErrorActive, ErrorWarning, ErrorPassive,
+  BusOff}`), `error_counters()` (TEC, REC, receive error passive), `take_errors()` / `wait_errors()` and `recover()`
+  (bus-off recovery is manual). `Errors` holds the protocol errors per phase (`nominal_phase()`, `data_phase()`:
+  stuff, form, ACK, bit 0, bit 1, CRC), `rx_overrun()`, `tx_event_lost()` and `state_changed()`.
+- **Channels and pins:** the case's "CAN1" is M_CAN0 (TX PIO1_2, RX PIO1_3) and "CAN2" is M_CAN1 (TX PIO0_1, RX
+  PIO0_0). The protocol's channels 0 and 1 follow the case's numbering.
+- **LEDs:** PWR red is PIO1_12 high with PIO1_22, PIO1_24, PIO0_8, PIO0_7, PIO1_5, PIO1_6, PIO1_23, PIO1_26 and
+  PIO1_29 low. The rest of the LED matrix isn't understood yet (`hardware.md`, "LED pins").
+
+## Timestamps
+
+The M_CAN timestamps each received frame (and each TX event) with a 16-bit counter. The HAL currently runs that
+counter in bit times, which wraps quickly and depends on the bit rate. Hosts want microseconds (`gs_usb` carries a
+32-bit microsecond timestamp per frame). Options, to decide with the HAL: run the M_CAN counter from a microsecond
+source (the M_CAN can use an external timestamp counter), or read the free-running 1 MHz time-driver timer when the
+frame is taken from the FIFO (simple, but adds the interrupt latency as jitter). Either way it's HAL work first.
+
+## Open questions
+
+- **How much of goal 2 `wscanfd` gets** beyond echo-on-ACK and GetStatus, now that `gs-usb` is where it happens.
+  Probably only what's cheap to add on both sides.
+- **Module layout.** Proposal:
+  - `proto`: framing and commands, with no hardware access, so it can be tested on the host;
+  - `usb_class`: the endpoints (one module per host interface: `wscanfd`, `gs_usb`);
+  - `can_chan`: one task per CAN channel;
+  - `eeprom`: the serial number, unless the read-only driver goes into the HAL.

@@ -1,0 +1,20 @@
+[build]
+target = "thumbv7em-none-eabihf"
+
+[target.thumbv7em-none-eabihf]
+# The ELF is bootable as linked: the boot header (vector checksum, ECRP = 0xFFFFFFFF) comes from the HAL's
+# lpc54616-boot.x, which its memory.x includes.
+runner = [
+  "probe-rs", "run",
+  "--chip", "LPC54616J512BD100",
+  "--protocol", "swd",
+  "--log-format", "{t} {L} {s}\n└─ {m} @ {F}:{l}",
+]
+rustflags = [
+  "-C", "link-arg=--nmagic",
+  "-C", "link-arg=-Tlink.x",
+  "-C", "link-arg=-Tdefmt.x",
+]
+
+[env]
+DEFMT_LOG = "debug"
