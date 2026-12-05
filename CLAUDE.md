@@ -265,11 +265,22 @@ the two ports), timestamps (monotonic, close to the host clock). Then part B of 
    work. **Done 5 Dec 2026:** `gs_usb` binds and creates `can0`/`can1` with the limits above; a smoke test (classic
    1M and FD 1M/5M BRS, one frame each way, bus-error reporting on) delivered every frame with its echo, no errors.
    The host turns hardware timestamps on (mode flags 0x1010 classic, 0x1110 FD).
-5. Error frames, bus-error reporting, the bus-off policy, dropped-frame reports. **Written with step 4, not tested
-   yet:** the IN task turns `Dropped` into an error frame then the echo, `State` into `CRTL`/`BUSOFF` (with
-   `RESTARTED` first when leaving bus-off), `BusError` into one `PROT` frame; the overflow flag goes on the next
-   received or error frame.
-6. The test script; the benchmark through `gs_usb`; compare with `wscanfd`.
+5. Error frames, bus-error reporting, the bus-off policy, dropped-frame reports. **Done 5 Dec 2026:** the IN task
+   turns `Dropped` into an error frame then the echo, `State` into `CRTL`/`BUSOFF` (with `RESTARTED` first when
+   leaving bus-off), `BusError` into one `PROT` frame; the overflow flag goes on the next received or error frame.
+   `scripts/gs_usb_test.py`: 31/31 (see "State"). Found while testing:
+   - errors behind a transmit outcome (a failed one-shot attempt, retransmissions) reached the host after the
+     outcome: the select takes the outcome first. Now `can_chan` reports recorded errors first (HAL `has_errors()`,
+     one atomic load). Received frames still go before waiting errors (no timestamps on errors to order them by);
+   - frames cancelled together (ACK timeout) are echoed in the controller's buffer order, not the order sent;
+   - Linux refuses to send on a listen-only interface (EACCES), so internal loopback (`loopback` + `listen-only`)
+     can't be used through `gs_usb`; still reported, since external loopback works;
+   - with bus-error reporting on and nobody ACKing, one error frame per retransmission (~7100/s at 1 Mbit/s), as
+     candleLight. Only when the user asks for `berr-reporting`; they're dropped first when the event queue is short
+     of room. Left as is (user can ask for a limit).
+6. The test script; the benchmark through `gs_usb`; compare with `wscanfd`. Script written (`scripts/gs_usb_test.py`,
+   tests `roundtrip timestamps noack oneshot loopback listenonly buserror burst`, needs root); the benchmark is
+   next.
 7. `gs-usb` becomes the default feature. **Done 5 Dec 2026** (user), ahead of steps 5 and 6.
 
 ## Rules for this repo
@@ -332,8 +343,10 @@ later: a larger echo window in `wscanfd` for this firmware (8 instead of 4: we p
 and splitting the channel task (~20 us of CPU per frame).
 
 **Milestone 6, the `gs-usb` interface, is under way:** plan agreed (see "Plan for milestone 6"), steps 1 (HAL) and 2
-(`can_chan`), 3 (`src/gs_usb/proto.rs`) and 4 (`src/gs_usb/mod.rs`, smoke-tested) done; step 5's code is written;
-next, testing it (`noack`, bus-off, protocol errors).
+(`can_chan`), 3 (`src/gs_usb/proto.rs`), 4 (`src/gs_usb/mod.rs`), 5 (error frames) and 7 (`gs-usb` the default)
+done; step 6: the test script passes 31/31 (5 Dec 2026), the benchmark through `gs_usb` is next. First burst numbers
+through `gs_usb` (frames/s, per direction): classic 7104 / 7109, FD 5882 / 5885; both ways 3555 and 2943 each: the
+same as `wscanfd` at milestone 5, with one frame per USB transfer.
 
 **HAL changes since milestone 5:** the USB 48 MHz clock is chosen by the HAL from any crystal
 (`usb::Config.clock_source`, default `Auto`); `src/main.rs` asserts at compile time that it comes from the USB PLL.
@@ -594,6 +607,8 @@ task, and the data is copied once. Levers if it isn't enough:
 - **Host tests** (protocol code only, no embedded dependencies):
   `rustc --edition 2024 --test src/wscanfd/proto.rs -o target/proto-test && target/proto-test` and
   `rustc --edition 2024 --test src/gs_usb/proto.rs -o target/gs-usb-proto-test && target/gs-usb-proto-test`.
+- **Board tests through `gs_usb`** (ports wired together, `gs-usb` build flashed, needs root: the user runs it):
+  `sudo python3 scripts/gs_usb_test.py [test ...]`.
 - **Run:** `cargo run --release` flashes the board with probe-rs and shows the defmt log over RTT. As in the HAL,
   run it in the background with the output going to a file, and read the file afterwards.
 - **Flashing:** ask the user before the first flash of each session. The HAL's permission to flash covers only its

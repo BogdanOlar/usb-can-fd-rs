@@ -438,6 +438,64 @@ struct InFlight {
     tag: Option<u32>,
 }
 
+/// The bus state as the channel task tracks it.
+struct Bus {
+    state: BusState,
+    /// Why the frames in flight were cancelled, until all of them are resolved.
+    cancelled: Option<DropReason>,
+    /// Bus-off: when recovery starts.
+    recover_at: Option<Instant>,
+}
+
+impl Bus {
+    /// Reports `errors` (lost frames, protocol errors, a state change). Returns true if the controller just went
+    /// bus-off: the caller cancels the frames in flight.
+    fn on_errors<T: can::Instance>(
+        &mut self,
+        name: usize,
+        chan: &Chan,
+        config: &Config,
+        props: &can::Properties<'_, T, lpc54616_hal::Async>,
+        errors: can::Errors,
+    ) -> bool {
+        let ts = Instant::now();
+        if errors.rx_overrun() {
+            chan.count_lost();
+            debug!("CAN{}: RX FIFO overrun", name);
+        }
+        let (nominal, data) = (errors.nominal_phase(), errors.data_phase());
+        if config.bus_errors && !(nominal.is_empty() && data.is_empty()) {
+            // Dropped when the queue is short of room: error storms mustn't push out frames.
+            let counters = props.error_counters();
+            chan.push(Event::BusError {
+                nominal,
+                data,
+                counters,
+                ts,
+            });
+        }
+        if !errors.state_changed() {
+            return false;
+        }
+        let state = props.bus_state();
+        if state == self.state {
+            return false;
+        }
+        let counters = props.error_counters();
+        info!("CAN{}: {} (TEC {}, REC {})", name, state, counters.tx, counters.rx);
+        self.state = state;
+        // State changes are rare: they may use the reserve, but never wait.
+        if chan.events.try_send(Event::State { state, counters, ts }).is_err() {
+            warn!("CAN{}: event queue full, state change not reported", name);
+        }
+        if state == BusState::BusOff {
+            self.recover_at = Some(ts + BUS_OFF_DELAY);
+            return true;
+        }
+        false
+    }
+}
+
 /// On the bus until a control request needs the `Can` dropped; returns that request.
 async fn run_bus<T: can::Instance>(
     name: usize,
@@ -457,11 +515,11 @@ async fn run_bus<T: can::Instance>(
     let mut next_marker: u8 = 0;
     // When the frames in flight last made progress (the first was written, or one was resolved).
     let mut progress = Instant::now();
-    // Why the frames in flight were cancelled, until all of them are resolved.
-    let mut cancelled: Option<DropReason> = None;
-    let mut bus_state = props.bus_state();
-    // Bus-off: when recovery starts.
-    let mut recover_at: Option<Instant> = None;
+    let mut bus = Bus {
+        state: props.bus_state(),
+        cancelled: None,
+        recover_at: None,
+    };
 
     // Whether the bus status needs refreshing: after errors (counters up, state changes), and while the counters
     // aren't zero (each frame sent or received brings them down). At zero with no errors, nothing changes.
@@ -470,15 +528,15 @@ async fn run_bus<T: can::Instance>(
         if refresh {
             let counters = props.error_counters();
             chan.set_bus_status(BusStatus {
-                state: Some(bus_state),
+                state: Some(bus.state),
                 tec: counters.tx,
                 rec: counters.rx,
             });
             refresh = counters.tx != 0 || counters.rx != 0;
         }
-        let room = in_flight.has_room() && bus_state != BusState::BusOff;
-        let ack_deadline = (!in_flight.is_empty() && cancelled.is_none()).then(|| progress + ACK_TIMEOUT);
-        let deadline = match (ack_deadline, recover_at) {
+        let room = in_flight.has_room() && bus.state != BusState::BusOff;
+        let ack_deadline = (!in_flight.is_empty() && bus.cancelled.is_none()).then(|| progress + ACK_TIMEOUT);
+        let deadline = match (ack_deadline, bus.recover_at) {
             (Some(a), Some(r)) => Some(a.min(r)),
             (a, r) => a.or(r),
         };
@@ -500,6 +558,18 @@ async fn run_bus<T: can::Instance>(
             }),
         )
         .await;
+
+        // A transmit outcome follows the errors that led to it (retransmissions, a failed one-shot attempt), but the
+        // select takes it first: report those errors before it, as they happened on the bus.
+        if matches!(ev, Either4::Third(Either::Second(_))) && props.has_errors() {
+            refresh = true;
+            if bus.on_errors(name, chan, config, &props, props.take_errors()) {
+                can_tx.cancel_all();
+                if !in_flight.is_empty() {
+                    bus.cancelled = Some(DropReason::BusOff);
+                }
+            }
+        }
 
         match ev {
             Either4::First((Ctrl::Status, respond)) => {
@@ -587,7 +657,7 @@ async fn run_bus<T: can::Instance>(
                 in_flight.trim();
                 progress = Instant::now();
                 if in_flight.is_empty() {
-                    cancelled = None;
+                    bus.cancelled = None;
                 }
             }
 
@@ -596,7 +666,7 @@ async fn run_bus<T: can::Instance>(
                     continue;
                 };
                 in_flight.trim();
-                let reason = cancelled.unwrap_or(DropReason::Failed);
+                let reason = bus.cancelled.unwrap_or(DropReason::Failed);
                 debug!("CAN{}: frame dropped ({})", name, reason);
                 if let Some(tag) = f.tag {
                     chan.push_reserved(Event::Dropped {
@@ -609,53 +679,24 @@ async fn run_bus<T: can::Instance>(
                 }
                 progress = Instant::now();
                 if in_flight.is_empty() {
-                    cancelled = None;
+                    bus.cancelled = None;
                 }
             }
 
             Either4::Fourth(Either::First(errors)) => {
                 refresh = true;
-                let ts = Instant::now();
-                if errors.rx_overrun() {
-                    chan.count_lost();
-                    debug!("CAN{}: RX FIFO overrun", name);
-                }
-                let (nominal, data) = (errors.nominal_phase(), errors.data_phase());
-                if config.bus_errors && !(nominal.is_empty() && data.is_empty()) {
-                    // Dropped when the queue is short of room: error storms mustn't push out frames.
-                    let counters = props.error_counters();
-                    chan.push(Event::BusError {
-                        nominal,
-                        data,
-                        counters,
-                        ts,
-                    });
-                }
-                if errors.state_changed() {
-                    let state = props.bus_state();
-                    let counters = props.error_counters();
-                    if state != bus_state {
-                        info!("CAN{}: {} (TEC {}, REC {})", name, state, counters.tx, counters.rx);
-                        bus_state = state;
-                        // State changes are rare: they may use the reserve, but never wait.
-                        if chan.events.try_send(Event::State { state, counters, ts }).is_err() {
-                            warn!("CAN{}: event queue full, state change not reported", name);
-                        }
-                        if state == BusState::BusOff {
-                            can_tx.cancel_all();
-                            if !in_flight.is_empty() {
-                                cancelled = Some(DropReason::BusOff);
-                            }
-                            recover_at = Some(ts + BUS_OFF_DELAY);
-                        }
+                if bus.on_errors(name, chan, config, &props, errors) {
+                    can_tx.cancel_all();
+                    if !in_flight.is_empty() {
+                        bus.cancelled = Some(DropReason::BusOff);
                     }
                 }
             }
             Either4::Fourth(Either::Second(())) => {
                 let now = Instant::now();
-                if recover_at.is_some_and(|r| r <= now) {
+                if bus.recover_at.is_some_and(|r| r <= now) {
                     info!("CAN{}: bus-off recovery", name);
-                    recover_at = None;
+                    bus.recover_at = None;
                     props.recover();
                 } else if ack_deadline.is_some_and(|a| a <= now) {
                     warn!(
@@ -665,7 +706,7 @@ async fn run_bus<T: can::Instance>(
                         in_flight.len()
                     );
                     can_tx.cancel_all();
-                    cancelled = Some(DropReason::AckTimeout);
+                    bus.cancelled = Some(DropReason::AckTimeout);
                 }
             }
         }
