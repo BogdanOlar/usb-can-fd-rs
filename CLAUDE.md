@@ -493,13 +493,14 @@ Size (4 Dec, `opt-level = "s"`): 50 KB of flash, 40 KB of RAM.
 6. **`gs-usb` interface (the target):** both channels, CAN FD, echo, error frames, bus-error reporting, state,
    timestamps (goal 2), and at least the throughput reached with `wscanfd`. `gs-usb` is already the default
    feature (5 Dec 2026). Done 5 Dec 2026.
-7. **The LEDs.** Written 5 Dec 2026 (`src/leds.rs`). The behaviour is a first proposal, to review with the user.
-   Checked on the board (5 Dec 2026): `ethtool -p can0 5` (identify), CAN1 blue on `ip link … up`, an unACKed
-   frame: red flashes (ACK errors while error active), then steady red (error passive, TEC 128, as it stays until
-   frames are ACKed); `scripts/dfu-update.sh`: PWR and SYS stay red while the ROM's DFU mode writes (the ROM leaves
-   these pins alone), then the new firmware shows PWR red, SYS blue. Not checked yet: the lamp test seen on purpose,
-   traffic flicker, back to blue after ACKed frames, the bus-off blink, SYS on USB suspend, and that the benchmark
-   doesn't move (`gs_usb_test.py bench`).
+7. **The LEDs.** Done 5 Dec 2026 (`src/leds.rs`; user's call). Checked on the board: the lamp test (all four blue,
+   then red); `ethtool -p can0 5` (identify); CAN1 blue on `ip link … up`; an unACKed frame: red flashes (ACK errors
+   while error active), then steady red (error passive, TEC 128: it stays until frames are ACKed); traffic flicker
+   on both channels, and CAN1 back from red to blue once ACKed frames brought TEC below 96 (`cangen can0 -n 40` with
+   `can1` up); `scripts/dfu-update.sh`: PWR and SYS stay red while the ROM's DFU mode writes (the ROM leaves these
+   pins alone), then PWR red, SYS blue. Not checked (user: skip): the bus-off blink, SYS on USB suspend.
+   `gs_usb_test.py bench` 39/39, unchanged: bursts 7105 / 7109, 5882 / 5884, both ways 3555 / 2943; window 1 / 2 /
+   4 / 8 / 10: 3753 / 7382 / 7925 / 7963 / 7949 (before: 3714 / 7277 / 7842 / 7931 / 7934).
 
 Later, if the repo goes public: a way to update the firmware without a J-Link, e.g. our own USB DFU mode.
 - `README.md` (committed 5 Dec 2026) is a first version. **Before publishing, rework its "Installing" section**
