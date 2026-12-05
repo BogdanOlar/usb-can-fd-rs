@@ -179,7 +179,10 @@ async fn handle(pkt: &proto::Packet<'_>, info: &proto::DeviceInfo, out: &mut [u8
                         nominal: timing(i.nominal),
                         data: i.fd.then(|| timing(i.data)),
                         listen_only: i.listen_only,
+                        loopback: false,
                         non_iso: i.non_iso,
+                        one_shot: false,
+                        bus_errors: false,
                     };
                     CHANNELS[i.channel as usize].control(Ctrl::Init(config)).await;
                 }
@@ -261,7 +264,11 @@ async fn transmit(p: &[u8]) {
         return;
     };
     match can_chan::make_frame(t.id, t.extended, t.rtr, t.fd, t.brs, t.len, &t.data) {
-        Some(frame) => chan.tx.send(TxRequest { frame, echo: t.echo }).await,
+        Some(frame) => {
+            // Echoes only: the protocol has no way to report a dropped frame.
+            let tag = t.echo.then_some(0);
+            chan.tx.send(TxRequest { frame, tag }).await
+        }
         None => warn!("wscanfd: Transmit with a bad frame (id {=u32:#x})", t.id),
     }
 }
@@ -294,27 +301,30 @@ fn proto_timing(t: can_chan::Timing) -> proto::Timing {
 }
 
 /// Sends channel `idx`'s received frames and echoes on its IN endpoint, as many whole records per transfer as fit
-/// in 511 bytes.
+/// in 511 bytes. The protocol has no records for the other events: they're skipped.
 #[embassy_executor::task(pool_size = 2)]
 async fn records_task(mut ep: EpIn, idx: usize) -> ! {
     let chan = &CHANNELS[idx];
     let mut buf = [0u8; proto::MAX_RECORDS_LEN];
-    // An event taken from the queue that didn't fit in the last transfer.
+    // An event taken from the queue whose record didn't fit in the last transfer.
     let mut pending: Option<Event> = None;
     loop {
         ep.wait_enabled().await;
         loop {
-            let first = match pending.take() {
-                Some(e) => e,
-                None => chan.events.receive().await,
+            let mut n = match pending.take() {
+                Some(e) => write_record(&e, &mut buf).unwrap_or(0),
+                None => 0,
             };
-            let mut n = write_record(&first, &mut buf);
+            while n == 0 {
+                n = write_record(&chan.events.receive().await, &mut buf).unwrap_or(0);
+            }
             while let Ok(e) = chan.events.try_receive() {
-                if n + proto::record_len(event_frame(&e).is_fd()) > buf.len() {
+                let Some((frame, ..)) = record_parts(&e) else { continue };
+                if n + proto::record_len(frame.is_fd()) > buf.len() {
                     pending = Some(e);
                     break;
                 }
-                n += write_record(&e, &mut buf[n..]);
+                n += write_record(&e, &mut buf[n..]).unwrap_or(0);
             }
             // At most 511 bytes: never a multiple of 512, so never a zero-length packet.
             if let Err(e) = ep.write_transfer(&buf[..n], false).await {
@@ -325,19 +335,21 @@ async fn records_task(mut ep: EpIn, idx: usize) -> ! {
     }
 }
 
-fn event_frame(e: &Event) -> &lpc54616_hal::can::Frame {
+/// What an event's record holds (frame, echo, time), if the protocol has a record for it.
+fn record_parts(e: &Event) -> Option<(&lpc54616_hal::can::Frame, bool, embassy_time::Instant)> {
     match e {
-        Event::Rx { frame, .. } | Event::Echo { frame, .. } => frame,
+        Event::Rx { frame, ts } => Some((frame, false, *ts)),
+        Event::Echo { frame, ts, .. } => Some((frame, true, *ts)),
+        Event::Dropped { .. } | Event::State { .. } | Event::BusError { .. } => None,
     }
 }
 
-/// Writes an event's record to the start of `out`; returns its length.
-fn write_record(e: &Event, out: &mut [u8]) -> usize {
+/// Writes an event's record to the start of `out`; returns its length, or `None` if the event has no record.
+fn write_record(e: &Event, out: &mut [u8]) -> Option<usize> {
     use lpc54616_hal::can::Id;
-    let (frame, ts, echo) = match e {
-        Event::Rx { frame, ts } => (frame, *ts, false),
-        Event::Echo { frame, ts } => (frame, *ts, true),
-    };
+    let (frame, echo, ts) = record_parts(e)?;
+    // 100 us ticks.
+    let ts = (ts.as_micros() / 100) as u32;
     let (id, extended) = match frame.id() {
         Id::Standard(s) => (s.as_raw() as u32, false),
         Id::Extended(x) => (x.as_raw(), true),
@@ -352,5 +364,5 @@ fn write_record(e: &Event, out: &mut [u8]) -> usize {
         dlc: frame.dlc(),
         data: frame.data(),
     };
-    proto::write_record(&f, echo, ts, out)
+    Some(proto::write_record(&f, echo, ts, out))
 }

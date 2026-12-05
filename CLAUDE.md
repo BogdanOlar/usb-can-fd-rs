@@ -231,7 +231,17 @@ the two ports), timestamps (monotonic, close to the host clock). Then part B of 
    `can_selftest.py` 37/37 afterwards. Left for step 2: a one-shot frame that fails leaves the M_CAN with no TX
    event (TXBCF set): `can_chan` must notice it (HAL: expose cancellations) instead of waiting for the ACK timeout.
 2. `can_chan`: tags, microsecond timestamps, the new events, the non-waiting control path; `wscanfd` tests still
-   pass.
+   pass. **Done 5 Dec 2026.**
+   - HAL: `CanTxEvents::read_outcome` gives `TxOutcome::Sent(TxEvent)` or `TxOutcome::Unsent { marker }` (a marked
+     frame cancelled or failed in one-shot mode); `CanTx::cancel_all`. Tested in HAL `can_async` steps 7-9.
+   - `can_chan`: `TxRequest.tag`, `Event::{Rx, Echo, Dropped, State, BusError}` with `Instant` timestamps,
+     `Config.{loopback, one_shot, bus_errors}`, `Chan::post` (doesn't wait), `bus_status()`, `take_lost()`.
+     Details in "State", "Code".
+   - Tests: `can_selftest.py` 37/37. Not covered by any `wscanfd` test (no one-shot, `noack` cancels every frame
+     at once): an empty slot in the middle of the in-flight list (one-shot failures, bus-off cancellations), the
+     bus-off delay, the `State` and `BusError` events. Cover them in step 6.
+   - Throughput: burst at the baseline; window 4..16 about 7-8 % below it (accepted by the user; see
+     "Performance").
 3. `src/gs_usb/proto.rs`: requests, frames, error frames; host tests.
 4. `src/gs_usb/mod.rs`: the USB device, control requests, IN and OUT tasks; `gs_usb` binds, `cansend`/`candump`
    work.
@@ -261,6 +271,7 @@ the two ports), timestamps (monotonic, close to the host clock). Then part B of 
 | Host interfaces (user, 4 Dec 2026) | `gs_usb` is the target, `wscanfd` the milestone on the way; one per build, by crate feature. |
 | `gs-usb` USB ID (user, 4 Dec 2026) | 1d50:606f (candleLight's). |
 | Other software (user, 5 Dec 2026) | Plan without changes to anything but this firmware and our `wscanfd`: no upstream `gs_usb` patch (the former milestone 7 is dropped), no protocol extensions the mainline driver doesn't know. |
+| Speed (user, 5 Dec 2026) | No hot code in SRAMX until the firmware is done (evaluated then); speed comes from the code. The 7-8 % window-test slowdown of milestone 6 step 2 is accepted for now. |
 | `wscanfd` driver (user, 5 Dec 2026) | The user's fork (branch `Waveshare-USB-CAN-FD-B`), not upstream `harvie256/main`: only the fork has echo mode (a frame counts as sent on its echo, i.e. when ACKed). Upstream counts a frame as sent when USB takes it. |
 
 ## Where things are
@@ -296,8 +307,8 @@ echoing on the ACK costs the frame's bus time in every round trip (see "Performa
 later: a larger echo window in `wscanfd` for this firmware (8 instead of 4: we pull ahead of stock from window 4 on),
 and splitting the channel task (~20 us of CPU per frame).
 
-**Milestone 6, the `gs-usb` interface, is under way:** plan agreed (see "Plan for milestone 6"), step 1 (HAL) done;
-next, step 2 (`can_chan`).
+**Milestone 6, the `gs-usb` interface, is under way:** plan agreed (see "Plan for milestone 6"), steps 1 (HAL) and 2
+(`can_chan`) done; next, step 3 (`src/gs_usb/proto.rs`).
 
 **HAL changes since milestone 5:** the USB 48 MHz clock is chosen by the HAL from any crystal
 (`usb::Config.clock_source`, default `Auto`); `src/main.rs` asserts at compile time that it comes from the USB PLL.
@@ -311,18 +322,34 @@ Code:
 - `src/main.rs`: 180 MHz, the PWR LED, the serial number, one task per CAN channel, then the host interface.
 - `src/serial_number.rs`: reads it with the HAL's read-only `eeprom` driver (page 2, each word's bytes reversed).
 - `src/can_chan.rs` (shared by both host interfaces): one task per channel. It owns its `Can` and builds it on
-  start, drops it to stop or reconfigure. It talks to the interface through `CHANNELS[i]`: `control()` (init,
-  start, reset, clear, close, status; waits for the result), `tx` (frames to send, 16 deep: the interface waits
-  when it's full, so USB backpressure comes for free) and `events` (received frames and echoes, 64 deep; when full,
-  new ones are dropped, logged at debug level). At most 4 frames are in flight; each is written with a marker, and
-  its transmit event (sent and ACKed) triggers the echo. The ACK timeout (1 s since the oldest frame in flight last
-  made progress) restarts the controller and drops the frames in flight. Bus-off: recovery starts at once.
-  Timestamps: 100 us ticks of `embassy-time`, taken when the frame is read from the FIFO or the event arrives.
+  start, drops it to stop or reconfigure. It talks to the interface through `CHANNELS[i]`:
+  - `control()` (init, start, reset, clear, close, status; waits for the result) and `post()` (the same without
+    waiting, for `embassy-usb`'s synchronous control handler); `bus_status()` (state, TEC, REC: a snapshot the task
+    keeps current) and `take_lost()` (received frames lost since the last call);
+  - `tx`: `TxRequest { frame, tag }`, 16 deep. The interface waits when it's full, so USB backpressure comes for
+    free. The tag is opaque (the `gs_usb` echo ID; `wscanfd` uses `Some(0)` for "echo"); no tag, no echo;
+  - `events`, 64 deep: `Rx`, `Echo` and `Dropped` (with the tag and the reason: ACK timeout, bus-off, failed),
+    `State` (bus state with TEC/REC) and `BusError` (protocol errors per phase, only with `bus_errors`). Every
+    event has an `Instant` timestamp (microseconds), taken when the frame is read from the FIFO or the outcome
+    arrives. Received frames and bus errors leave the last 16 places free (`EVENT_RESERVE`): when that's all
+    there is, they're dropped and counted as lost. Echoes and drop reports may use the reserve and wait when even
+    that is full, since the host waits for them.
+  - At most 4 frames are in flight (`InFlightList`, a `heapless::Deque` of slots: a resolved frame leaves an empty
+    slot until it reaches the front, so nothing moves). Each frame is written with a marker; `read_outcome` gives
+    its transmit event (sent and ACKed: the echo) or tells it was never sent (cancelled, or failed one-shot: a
+    `Dropped` event).
+  - ACK timeout (1 s since the frames in flight last made progress): `cancel_all`, each frame reported as dropped;
+    the controller isn't restarted. Bus-off: report it, cancel the frames in flight, recover after 100 ms
+    (`BUS_OFF_DELAY`), for `wscanfd` too.
+  - `Config`: `loopback` (with `listen_only`: internal loopback, otherwise external) and `one_shot` (automatic
+    retransmission off) map to the HAL's configuration.
 - `src/wscanfd/proto.rs`: framing, checksum, payload parsers (InitCAN, StartCAN, Transmit, ResetCAN, ClearBuffer,
   GetStatus, GetPara, filter), the records, the replies. No hardware access; 15 host tests (see "Workflow").
 - `src/wscanfd/mod.rs`: the USB device; the command task (reads 0x01, handles each packet; Transmit goes to the
   channel's `tx` queue, the rest to `control()`, replies on 0x81); one records task per channel (0x82/0x83: packs as
-  many whole records as fit in 511 bytes per transfer; the endpoint is armed only when there are records).
+  many whole records as fit in 511 bytes per transfer; the endpoint is armed only when there are records). Records
+  are written straight from the events (no copy); events the protocol has no record for (dropped frames, state
+  changes, bus errors) are skipped. Timestamps: microseconds / 100.
 - Choices made while writing it (4 Dec 2026, to review): firmware version 0x0300; non-ISO CAN FD follows InitCAN's
   flag (`wscanfd` sets it from `fd-non-iso`, see "Design"); transmitter delay compensation on when the data
   prescaler is 1 or 2 (offset = data sample point); InitCAN modes other than 0/1 run as normal; GetStatus of a
@@ -477,16 +504,32 @@ loses frames or reports errors is a failure, not a number.
     can1 to can0, then both at once. Record frames/s per direction, frames delivered, echoes and the `tx_dropped`
     / `tx_errors` deltas.
 
-| Case | Stock 2.13 | This firmware, first (5 Dec) | **Now** (5 Dec: USB race fix, flash prefetch, `opt-level = 3`) |
-|---|---|---|---|
-| A burst classic, both ways (in all) | 8046, in order | 7341, in order | 8036, in order |
-| A burst FD, both ways (in all) | 6208, in order | 6207, in order | 6210, in order |
-| A window 1 / 2 / 4 / 8 / 16 | **4903 / 7161** / 7379 / 7392 / 7511 | 2818 / 4835 / 6433 / 6783 / 6779 | 2953 / 5258 / **7456 / 7917 / 7998** |
-| A window echo latency, median ms | 0.20 / 0.27 / 0.53 / 1.08 / 2.12 | 0.35 / 0.41 / 0.62 / 1.18 / 2.36 | 0.33 / 0.37 / 0.54 / 1.00 / 1.96 |
-| B classic can0→can1 / can1→can0 | 6570 / 6556 | 6291 / 6284 | **7088 / 7098** |
-| B FD can0→can1 / can1→can0 | 5424 / 5442 | 5659 / 5654 | **5881 / 5884** |
-| B classic both ways (each) | 3550 | 3378 | 3553 |
-| B FD both ways (each) | 2940 | 2888 | 2943 |
+| Case | Stock 2.13 | This firmware, first (5 Dec) | Milestone 5 (5 Dec: USB race fix, flash prefetch, `opt-level = 3`) | **Now** (5 Dec: milestone 6 step 2) |
+|---|---|---|---|---|
+| A burst classic, both ways (in all) | 8046, in order | 7341, in order | 8036, in order | 8052, in order |
+| A burst FD, both ways (in all) | 6208, in order | 6207, in order | 6210, in order | 6210, in order |
+| A window 1 / 2 / 4 / 8 / 16 | **4903 / 7161** / 7379 / 7392 / 7511 | 2818 / 4835 / 6433 / 6783 / 6779 | 2953 / 5258 / **7456 / 7917 / 7998** | 2986 / 5109 / 6868 / 7375 / 7339 |
+| A window echo latency, median ms | 0.20 / 0.27 / 0.53 / 1.08 / 2.12 | 0.35 / 0.41 / 0.62 / 1.18 / 2.36 | 0.33 / 0.37 / 0.54 / 1.00 / 1.96 | 0.33 / 0.39 / 0.59 / 1.06 / 2.13 |
+| B classic can0→can1 / can1→can0 | 6570 / 6556 | 6291 / 6284 | **7088 / 7098** | not measured |
+| B FD can0→can1 / can1→can0 | 5424 / 5442 | 5659 / 5654 | **5881 / 5884** | not measured |
+| B classic both ways (each) | 3550 | 3378 | 3553 | not measured |
+| B FD both ways (each) | 2940 | 2888 | 2943 | not measured |
+
+**After step 2 of milestone 6** (5 Dec 2026): the window test is 7-8 % slower from window 4 on; accepted for now
+(user), measure again at step 6 through `gs_usb`, which changes the hot path anyway. From window 4 on, the window test
+is CPU-bound: every frame costs work on both channels and on USB. What was found with the cycle counter (DWT
+CYCCNT, per branch of the channel task's loop, against the step 1 firmware on the same HAL):
+- handling a TX outcome went from ~970 to ~3500 cycles: the first in-flight list built a new array per removal
+  (`remove_range`) and the echo was queued with an awaited call, so a ~350-byte iterator and the event were kept
+  across an `.await`. Fixed (a ring that takes the front slot, `try_send` with the wait only when the queue is
+  full): ~770 cycles. This was the burst regression (7350 -> 8050).
+- the `wscanfd` records task copied each event into a record struct: writing from `&Event` gained ~3 % in the
+  window test.
+- left: receiving a frame costs ~450 more cycles in the channel task (`Event` grew from 80 to 96 bytes with the
+  `Instant`; `push` locks twice). And code layout: with the cycle counter code compiled in, the firmware ran faster
+  (window 8 / 16: 7733 / 7719), so flash layout (wait states, prefetch) moves results by a few percent: time
+  each change and run the benchmark 3 times.
+- ruled out: the HAL's `read_outcome` (the plain TX event read was no faster) and the queue-empty (TFE) wake.
 
 **Windows 1 and 2:** this firmware echoes on the ACK (goal 2), so every round trip includes the frame's time on the
 bus (~120 us for a classic 8-byte frame at 1 Mbit/s). Small windows pay for that; from window 4 on it no longer
@@ -502,8 +545,11 @@ Why Embassy should do better: no threads and no context switches. A USB transfer
 task, and the data is copied once. Levers if it isn't enough:
 - NAKing idle endpoints (see "Design"), so received data never waits for the host's next poll;
 - more frames in flight; several records per IN transfer; several frames per OUT transfer (a protocol change);
+- fewer copies and smaller events (e.g. `u32` microsecond timestamps), one lock per queued event, fewer polls
+  (split the channel task: each `select4` poll costs 1000-2000 cycles, about twice per frame per channel);
 - hot code in SRAMX (32 KB, no wait states; flash at 180 MHz has wait states). That needs our own `memory.x`
-  instead of the HAL's `memory-x` feature; see `rust-embassy.md`;
+  instead of the HAL's `memory-x` feature; see `rust-embassy.md`. **Not before the firmware is done** (user,
+  5 Dec 2026): until then, speed comes from the code;
 - double-buffered USB endpoints, once embassy-usb-driver has the allocation hooks (HAL `CLAUDE.md`, "USB").
 
 ## Workflow

@@ -1051,6 +1051,7 @@ dependencies = [
  "embassy-sync",
  "embassy-time",
  "embassy-usb",
+ "heapless",
  "lpc54616-hal",
  "panic-probe",
  "static_cell",

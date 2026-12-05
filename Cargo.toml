@@ -20,6 +20,7 @@ embassy-time = { version = "0.5.1", features = ["defmt"] }
 embassy-usb = { version = "0.6", features = ["defmt"] }
 embassy-sync = { version = "0.8", features = ["defmt"] }
 embassy-futures = "0.1.2"
+heapless = "0.9.4"
 static_cell = "2.1"
 
 [profile.release]
