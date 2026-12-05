@@ -36,13 +36,15 @@ overflow-checks = false
 [profile.dev]
 opt-level = "s"
 
-# The host interface: exactly one.
 [features]
 default = ["gs-usb"]
-# The gs_usb protocol (USB 1d50:606f), for the mainline Linux `gs_usb` driver: the target.
+# Support for `gs_usb` protocol (USB 1d50:606f), for the mainline Linux `gs_usb` driver
 gs-usb = []
-# The protocol of the Linux `wscanfd` driver (USB 04d8:0053): the stepping stone. Build with
-# `--no-default-features --features wscanfd`.
+# Support for CANgaroo (Windows/Linux CAN graphical tool).
+# This feature will run the CPU at only 160MHz (11% slower) in order to generate an 80MHz CAN clock.
+# Also stops reporting `GET_STATE` (current CANgaroo 0.7.2 crashes on it), so Linux shows no TEC/REC
+gs-usb-cangaroo-compat = ["gs-usb"]
+# Support for `wscanfd` protocol (USB 04d8:0053)
 wscanfd = []
 # Profiling (`src/prof.rs`): CPU time per task and per interrupt, logged once a second. Off by default.
 prof = ["embassy-executor/trace"]

@@ -54,7 +54,16 @@ const FEATURES: u32 = proto::feature::LISTEN_ONLY
     | proto::feature::REQ_USB_QUIRK_LPC546XX
     | proto::feature::BT_CONST_EXT
     | proto::feature::BERR_REPORTING
-    | proto::feature::GET_STATE;
+    | GET_STATE;
+
+/// `GET_STATE`, left out with `gs-usb-cangaroo-compat`: cangaroo (0.7.2) polls it from its GUI thread and crashes
+/// when a poll meets the device being closed (stopping a trace). Without it, Linux shows no TEC/REC in
+/// `ip -details -statistics`; state changes still come as error frames.
+const GET_STATE: u32 = if cfg!(feature = "gs-usb-cangaroo-compat") {
+    0
+} else {
+    proto::feature::GET_STATE
+};
 
 /// The `MODE` flags this firmware takes: the features above that are modes.
 const MODE_FLAGS: u32 = proto::mode_flag::LISTEN_ONLY

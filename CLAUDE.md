@@ -41,7 +41,29 @@ In order of priority:
      candleLight_fw uses MS OS 1.0 descriptors (string 0xEE) instead, which also cover Windows 7. Checked on the
      board from Linux (5 Dec 2026): bcdUSB 2.10, BOS with the platform capability, the 162-byte set read back with
      `WINUSB` and the GUID; `gs_usb_test.py` 31/31 with OUT on 0x02, bursts unchanged. Not tested on Windows yet
-     (no Windows machine here), nor on a kernel up to 6.12.
+     (no Windows machine here), nor on a kernel up to 6.12. Win10 VM (5 Dec 2026): cangaroo lists the device as a
+     CandleAPI device;
+   - **cangaroo can't set a bit rate on this device:** its CandleAPI driver picks timings from built-in tables, one
+     per CAN clock. The maintained fork (Schildkroet/CANgaroo, the one tested, with both channels and FD) has
+     16, 48, 80 (CANnectivity), 125, 160 and 170 MHz, not our 60 MHz: no bit rates listed, the channel never starts
+     (it crashed when starting the trace, 5 Dec 2026). Its "custom bitrate" options are never enabled for CandleAPI
+     devices (`CandleApiInterface::getCapabilities` doesn't set them), so nothing the firmware reports turns them
+     on. 80 MHz would need a 160 MHz main clock (~11 % less CPU); 48 MHz isn't reachable from 180 MHz and has no
+     5 Mbit/s data phase. The real fix belongs in cangaroo (a 60 MHz table, or timings computed from `BT_CONST`).
+     Meanwhile (user, 5 Dec 2026): **feature `gs-usb-cangaroo-compat`** (named by the user), off by default; it
+     turns on `gs-usb`. CPU at 160 MHz, CAN clock 80 MHz (`CORE_HZ`, `can_chan::CAN_CLOCK_HZ`); the fork's 80 MHz
+     timings (nominal and data) are all within our limits. Build with
+     `cargo run --release --features gs-usb-cangaroo-compat`. Tested 5 Dec 2026: cangaroo (Win10 VM) lists bit
+     rates and traces. `gs_usb_test.py` 31/31 at 160 MHz (before `GET_STATE` was left out, below), bursts
+     unchanged (bus-limited); the CPU-bound window test not measured at 160 MHz.
+     python-can computes the timing from the reported clock, so it isn't affected.
+   - **cangaroo 0.7.2 crashed when the trace was stopped**, also with no traffic: access violation in its own
+     `candle_usb_control` (offset 0x13241d of the release build, disassembled 5 Dec 2026), a control request on a
+     device already closed and freed: its GUI thread's `GET_STATE` poll, which isn't locked against closing
+     (confirmed 5 Dec 2026: without `GET_STATE` it no longer crashes). So `gs-usb-cangaroo-compat` also leaves
+     `GET_STATE` out of the features (the request is still answered): no TEC/REC in `ip -details -statistics` with
+     that build, and `gs_usb_test.py`'s `GET_STATE` checks (TEC/REC) are expected to fail there (not run yet). Not
+     reported to cangaroo (user's call, 5 Dec 2026).
 
 ## Host interfaces
 
@@ -377,7 +399,8 @@ milestone 5 in every burst case, at the bus limit (see "Performance", "Through `
 an unACKed frame); `wscanfd` counts those frames as `tx_errors` after its 3 s echo timeout instead of as sent.
 
 Code:
-- `src/main.rs`: 180 MHz, the PWR LED, the serial number, one task per CAN channel, then the host interface.
+- `src/main.rs`: 180 MHz (`CORE_HZ`; 160 MHz with `gs-usb-cangaroo-compat`), the PWR LED, the serial number, one
+  task per CAN channel, then the host interface.
 - `src/serial_number.rs`: reads it with the HAL's read-only `eeprom` driver (page 2, each word's bytes reversed).
 - `src/can_chan.rs` (shared by both host interfaces): one task per channel. It owns its `Can` and builds it on
   start, drops it to stop or reconfigure. It talks to the interface through `CHANNELS[i]`:
@@ -702,7 +725,8 @@ task, and the data is copied once. Levers if it isn't enough:
 ## Workflow
 
 - **Build:** `cargo build --release` and `cargo clippy --release` must stay free of warnings, for both features
-  (`wscanfd`: add `--no-default-features --features wscanfd`, also to `cargo run`), with and without `prof`.
+  (`wscanfd`: add `--no-default-features --features wscanfd`, also to `cargo run`), with and without `prof`, and
+  `gs-usb-cangaroo-compat`.
 - **Host tests** (protocol code only, no embedded dependencies):
   `rustc --edition 2024 --test src/wscanfd/proto.rs -o target/proto-test && target/proto-test` and
   `rustc --edition 2024 --test src/gs_usb/proto.rs -o target/gs-usb-proto-test && target/gs-usb-proto-test`.

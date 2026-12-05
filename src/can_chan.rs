@@ -42,8 +42,13 @@ use lpc54616_hal::can::{
 };
 use lpc54616_hal::interrupt::typelevel::Binding;
 
-/// CAN clock: the bit timings the host sends are for 60 MHz (180 MHz / 3).
+/// CAN clock, the main clock divided by a whole number: the bit timings the host sends are for it. 60 MHz
+/// (180 MHz / 3), or 80 MHz (160 MHz / 2) with `gs-usb-cangaroo-compat`, a clock cangaroo has bit timings for.
+#[cfg(not(feature = "gs-usb-cangaroo-compat"))]
 pub const CAN_CLOCK_HZ: u32 = 60_000_000;
+#[cfg(feature = "gs-usb-cangaroo-compat")]
+pub const CAN_CLOCK_HZ: u32 = 80_000_000;
+const _: () = core::assert!(crate::CORE_HZ.is_multiple_of(CAN_CLOCK_HZ));
 /// Frames in the M_CAN at once.
 pub const MAX_IN_FLIGHT: usize = 4;
 /// Frames in flight that make no progress this long are dropped.
@@ -63,7 +68,7 @@ const CTRL_QUEUE: usize = 4;
 
 type Mutex = CriticalSectionRawMutex;
 
-/// Bit timing in time quanta of the 60 MHz CAN clock.
+/// Bit timing in time quanta of the CAN clock ([`CAN_CLOCK_HZ`]).
 #[derive(Copy, Clone, defmt::Format)]
 pub struct Timing {
     /// Prescaler.

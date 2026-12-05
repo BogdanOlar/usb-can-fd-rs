@@ -18,12 +18,12 @@ use lpc54616_hal::interrupt::typelevel::{Handler, Interrupt};
 
 /// Whether SysTick samples the PC (it costs ~1 % of the CPU, and logging the samples disturbs what runs then).
 const PC_SAMPLING: bool = false;
-/// Cycles between samples: ~8 kHz at 180 MHz, an odd period so it doesn't lock onto periodic work.
+/// Cycles between samples: ~8 kHz at 180 MHz (~7 kHz at 160 MHz), an odd period so it doesn't lock onto periodic work.
 const SAMPLE_PERIOD: u32 = 22_501;
 /// Words of samples: three per sample.
 const SAMPLES_N: usize = 4095;
 /// The core clock, for cycles to microseconds.
-const CORE_MHZ: u32 = 180;
+const CORE_MHZ: u32 = crate::CORE_HZ / 1_000_000;
 
 /// Turns the cycle counter (and the sampler) on, and starts the report task.
 pub fn start(spawner: Spawner) {

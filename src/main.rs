@@ -1,14 +1,16 @@
 //! Firmware for the Waveshare USB-CAN-FD-B (LPC54616J512BD100). The host interface is chosen at build time: the
-//! `gs-usb` feature (default) or `wscanfd`.
+//! `gs-usb` feature (default; `gs-usb-cangaroo-compat` is `gs-usb` made to work with cangaroo) or `wscanfd`.
 //!
-//! 180 MHz from the 12 MHz crystal, PWR LED on, the serial number from the EEPROM, one task per CAN channel
-//! (`can_chan`), and the host interface. See `CLAUDE.md` for the state of things.
+//! 180 MHz from the 12 MHz crystal (160 MHz with `gs-usb-cangaroo-compat`), PWR LED on, the serial number from the
+//! EEPROM, one task per CAN channel (`can_chan`), and the host interface. See `CLAUDE.md` for the state of things.
 
 #![no_std]
 #![no_main]
 
 #[cfg(all(feature = "wscanfd", feature = "gs-usb"))]
-compile_error!("pick one host interface: feature `wscanfd` or `gs-usb`, not both");
+compile_error!(
+    "pick one host interface: feature `wscanfd` or `gs-usb`, not both (`gs-usb-cangaroo-compat` turns on `gs-usb`)"
+);
 #[cfg(not(any(feature = "wscanfd", feature = "gs-usb")))]
 compile_error!("pick a host interface: feature `gs-usb` (the default) or `wscanfd`");
 
@@ -48,8 +50,15 @@ bind_interrupts!(struct Irqs {
     CAN1_IRQ0 => prof::IsrStart, can::InterruptHandler<peripherals::CAN1>, prof::IsrEnd<2>;
 });
 
-/// 180 MHz from the 12 MHz crystal (the USB driver needs the crystal and AHB >= 90 MHz; CAN wants 180 / 3 = 60 MHz).
-const CLOCKS: ClockConfig = ClockConfig::pll(PllSource::ClkIn(ClkIn::Crystal(12_000_000)), 180_000_000);
+/// The main clock: 180 MHz, the chip's maximum, for a 60 MHz CAN clock (180 / 3).
+#[cfg(not(feature = "gs-usb-cangaroo-compat"))]
+pub const CORE_HZ: u32 = 180_000_000;
+/// The main clock: 160 MHz with `gs-usb-cangaroo-compat`, for an 80 MHz CAN clock (160 / 2), at ~11 % less CPU.
+#[cfg(feature = "gs-usb-cangaroo-compat")]
+pub const CORE_HZ: u32 = 160_000_000;
+
+/// The main clock from the 12 MHz crystal (the USB driver needs the crystal and AHB >= 90 MHz).
+const CLOCKS: ClockConfig = ClockConfig::pll(PllSource::ClkIn(ClkIn::Crystal(12_000_000)), CORE_HZ);
 const _: () = core::assert!(CLOCKS.validate().is_ok());
 // USB1's 48 MHz comes from the USB PLL (12 MHz crystal); `Driver::new` would panic otherwise.
 const _: () = core::assert!(matches!(
