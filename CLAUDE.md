@@ -580,16 +580,17 @@ kernel and sockets, and the driver allows at most 10 frames in flight per channe
 
 | Window | 1 | 2 | 4 | 8 | 10 (part A: 16) |
 |---|---|---|---|---|---|
-| `gs_usb`, frames/s | **3489** | **6843** | **7505** | **7965** | **8006** |
-| `gs_usb`, echo latency median ms | 0.27 | 0.28 | 0.53 | 0.99 | 1.24 |
+| `gs_usb`, frames/s | **3650** | **7697** | **7879** | **8025** | **8030** |
+| `gs_usb`, echo latency median ms | 0.25 | 0.25 | 0.50 | 0.99 | 1.24 |
 | `gs_usb` before the ceiling work, frames/s | 3599 | 6655 | 7124 | 7193 | 7200 |
 | `wscanfd` milestone 5, part A | 2953 | 5258 | 7456 | 7917 | 7998 |
 | `wscanfd` now (step 2), part A | 2986 | 5109 | 6868 | 7375 | 7339 |
 | stock 2.13, part A | 4903 | 7161 | 7379 | 7392 | 7511 |
 
-  - Windows 1 and 2 beat `wscanfd` by 15-30 % even with the kernel in the loop; stock is still ahead there (its echo
-    doesn't wait for the ACK), at window 2 only by 4 %.
-  - From window 4 on, ahead of stock and of `wscanfd` at milestone 5; windows 8 and 10 at the bus limit (~8000).
+  - Window 1 beats `wscanfd` by ~25 % even with the kernel in the loop; stock is still ahead there (its echo doesn't
+    wait for the ACK, so its round trip doesn't include the frame's ~120 us on the bus): the price of goal 2.
+  - From window 2 on, ahead of stock and of `wscanfd` at milestone 5; windows 8 and 10 at the bus limit (~8000).
+  - Measured 5 Dec 2026 after the select copies were removed (commit 68ec1cb); `gs_usb_test.py` 31/31 on that build.
     Part A has no kernel, so the columns aren't comparable one to one.
   - Before the ceiling work (first row below the medians) it levelled off at ~7200 frames/s: the firmware's CPU, see
     "The ~7200 ceiling" below. Measured again after it (5 Dec 2026): `gs_usb_test.py` 31/31, `bench` 39/39, bursts
