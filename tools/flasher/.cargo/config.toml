@@ -1,3 +1,8 @@
 # The firmware's .cargo/config.toml (two levels up) builds for the microcontroller; this tool runs on the host.
 [build]
 target = "host-tuple"
+
+# Link the C runtime into the .exe: a plain Windows install may not have VCRUNTIME140.dll, and the program then fails
+# to start without a word.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
