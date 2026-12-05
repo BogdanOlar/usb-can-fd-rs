@@ -611,9 +611,10 @@ of CPU per frame at the start. Found with the `prof` feature (see "Workflow"):
 | Before (with light profiling) | 7065 / 7062 | 7041 |
 | Echoes carry `Sent` (FD flag) instead of the frame | 7362 / 7350 | 7316 |
 | 32-bit `Timestamp` in events instead of `Instant` | 7417 / 7430 | 7356 |
+| The same, without profiling | **8046 / 8016** | 7668 |
 
-Those runs had the profiling compiled in (~5-10 % of the CPU by the PC samples); the build without it is to be
-measured. Next candidates: the IN task (~22 us per USB transfer, two transfers per frame); the HAL's `arm_in` runs
+The first three rows had the profiling compiled in, which cost ~8 %. Without it, one direction is at the bus limit;
+both directions at once (7668 in all) are ~4 % below it: the next thing to look at. Next candidates: the IN task (~22 us per USB transfer, two transfers per frame); the HAL's `arm_in` runs
 the whole USB interrupt handler on every IN arm (USB.15 workaround), even with no OUT completed (HAL change: ask);
 one lock per queued event instead of two (`Chan::push`); fewer copies of received frames.
 
@@ -666,7 +667,7 @@ task, and the data is copied once. Levers if it isn't enough:
 - **Profiling:** feature `prof` (off by default; `src/prof.rs`, user's decision 5 Dec 2026): CPU time and polls per
   task, idle time and time per interrupt, logged once a second while the CAN channels are busy. With
   `PC_SAMPLING = true` in `src/prof.rs`, SysTick also samples PC, LR and R2 at ~8 kHz from the first CAN interrupt
-  and logs 1365 samples once (`pcs …` lines); map them with `addr2line -e <elf> -f -i -C`. Profiling costs ~5-10 %
+  and logs 1365 samples once (`pcs …` lines); map them with `addr2line -e <elf> -f -i -C`. Profiling costs ~8 %
   of the CPU: compare numbers only between builds with the same features.
 - **Run:** `cargo run --release` flashes the board with probe-rs and shows the defmt log over RTT. As in the HAL,
   run it in the background with the output going to a file, and read the file afterwards.
