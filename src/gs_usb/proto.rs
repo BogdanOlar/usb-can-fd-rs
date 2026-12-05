@@ -497,17 +497,129 @@ pub fn write_frame(out: &mut [u8; MAX_IN_LEN], h: &Header, data: &[u8], timestam
     in_frame_len(fd, timestamp.is_some())
 }
 
-/// Writes a sent frame's echo. The driver reads only the `echo_id` and the timestamp (it keeps its own copy of the
-/// frame), so the rest is zeros; `fd` must match the sent frame (it says where the timestamp is).
-pub fn write_echo(out: &mut [u8; MAX_IN_LEN], echo_id: u32, channel: u8, fd: bool, timestamp: Option<u32>) -> usize {
+/// Writes a sent frame's echo: the frame as the host sent it (`frame`), or, if it wasn't kept, only the header's
+/// `echo_id`, channel and FD flag with zeros. Linux's driver reads only the `echo_id` and the timestamp (it keeps its
+/// own copy of the frame); host software that reads devices directly (python-can's `gs_usb` interface, on Windows)
+/// takes the sent frame from the echo. `fd` must match the sent frame (it says where the timestamp is).
+pub fn write_echo(
+    out: &mut [u8; MAX_IN_LEN],
+    echo_id: u32,
+    channel: u8,
+    fd: bool,
+    frame: Option<&EchoFrame>,
+    timestamp: Option<u32>,
+) -> usize {
+    let fd_flag = if fd { frame_flag::FD } else { 0 };
+    let (can_id, dlc, flags, data) = match frame {
+        Some(f) => (f.can_id, f.dlc, (f.flags & !frame_flag::FD) | fd_flag, &f.data[..f.len as usize]),
+        None => (0, 0, fd_flag, &[][..]),
+    };
     let h = Header {
         echo_id,
+        can_id,
+        dlc,
+        channel,
+        flags,
+    };
+    write_frame(out, &h, data, timestamp)
+}
+
+/// A frame as the host sent it, kept for its echo.
+#[derive(Copy, Clone)]
+pub struct EchoFrame {
+    can_id: u32,
+    dlc: u8,
+    /// FD, BRS, ESI.
+    flags: u8,
+    len: u8,
+    data: [u8; FD_DATA_LEN],
+}
+
+impl EchoFrame {
+    const EMPTY: Self = Self {
         can_id: 0,
         dlc: 0,
-        channel,
-        flags: if fd { frame_flag::FD } else { 0 },
+        flags: 0,
+        len: 0,
+        data: [0; FD_DATA_LEN],
     };
-    write_frame(out, &h, &[], timestamp)
+
+    fn set(&mut self, f: &HostFrame) {
+        let len = f.data.len().min(FD_DATA_LEN);
+        self.can_id = f.can_id;
+        self.dlc = f.dlc;
+        self.flags = f.flags & (frame_flag::FD | frame_flag::BRS | frame_flag::ESI);
+        self.len = len as u8;
+        self.data[..len].copy_from_slice(&f.data[..len]);
+    }
+}
+
+/// The frames sent but not echoed yet, for their echoes, up to `N`. Found by `echo_id`; with several under the same
+/// `echo_id` (host software that doesn't number its frames, e.g. python-can's `gs_usb` always sends 0), the oldest
+/// first: frames are sent, and echoed, in order.
+pub struct EchoStore<const N: usize> {
+    slots: [EchoSlot; N],
+    /// Insertion counter: a slot's age is `next - seq`.
+    next: u32,
+}
+
+#[derive(Copy, Clone)]
+struct EchoSlot {
+    used: bool,
+    echo_id: u32,
+    seq: u32,
+    frame: EchoFrame,
+}
+
+impl<const N: usize> EchoStore<N> {
+    pub const fn new() -> Self {
+        Self {
+            slots: [EchoSlot {
+                used: false,
+                echo_id: 0,
+                seq: 0,
+                frame: EchoFrame::EMPTY,
+            }; N],
+            next: 0,
+        }
+    }
+
+    /// Keeps `f` for its echo; `false` if the store is full (its echo then carries no frame).
+    pub fn insert(&mut self, f: &HostFrame) -> bool {
+        let Some(s) = self.slots.iter_mut().find(|s| !s.used) else {
+            return false;
+        };
+        s.used = true;
+        s.echo_id = f.echo_id;
+        s.seq = self.next;
+        s.frame.set(f);
+        self.next = self.next.wrapping_add(1);
+        true
+    }
+
+    /// Removes the oldest frame kept under `echo_id` and passes it to `write` (`None` if there is none).
+    pub fn take<R>(&mut self, echo_id: u32, write: impl FnOnce(Option<&EchoFrame>) -> R) -> R {
+        let next = self.next;
+        let oldest = self
+            .slots
+            .iter_mut()
+            .filter(|s| s.used && s.echo_id == echo_id)
+            .max_by_key(|s| next.wrapping_sub(s.seq));
+        match oldest {
+            Some(s) => {
+                s.used = false;
+                write(Some(&s.frame))
+            }
+            None => write(None),
+        }
+    }
+
+    /// Forgets every frame (the channel was reset: no echoes will come for them).
+    pub fn clear(&mut self) {
+        for s in &mut self.slots {
+            s.used = false;
+        }
+    }
 }
 
 /// Writes an error frame (a received classic frame with [`can_id::ERR_FLAG`]). `flags` may carry
@@ -1008,15 +1120,67 @@ mod tests {
     #[test]
     fn echoes() {
         let mut out = [0xEEu8; MAX_IN_LEN];
-        let n = write_echo(&mut out, 3, 1, false, Some(1000));
+        let n = write_echo(&mut out, 3, 1, false, None, Some(1000));
         assert_eq!(n, 24);
         assert_eq!(driver_reads(&out[..n]), (3, 0, 0, 0, vec![], 1000));
         assert_eq!(&out[12..20], &[0; 8]);
         // A CAN FD frame's echo is CAN FD too: the driver reads its timestamp at 76.
-        let n = write_echo(&mut out, 9, 0, true, Some(2000));
+        let n = write_echo(&mut out, 9, 0, true, None, Some(2000));
         assert_eq!(n, 80);
         assert_eq!(driver_reads(&out[..n]), (9, 0, 0, frame_flag::FD, vec![], 2000));
         assert_eq!(out[12..76], [0; 64]);
+    }
+
+    #[test]
+    fn echoes_carry_the_sent_frame() {
+        let mut store = EchoStore::<4>::new();
+        let mut out = [0xEEu8; MAX_IN_LEN];
+        // Classic, extended ID (the driver reads the header and timestamp; host software reads the data too).
+        let b = host_frame(2, 0x8000_0123, 3, 0, &[1, 2, 3], false, true);
+        assert!(store.insert(&parse_host_frame(&b).unwrap()));
+        let n = store.take(2, |f| write_echo(&mut out, 2, 1, false, f, Some(7)));
+        assert_eq!(n, 24);
+        assert_eq!(driver_reads(&out[..n]), (2, 0x8000_0123, 3, 0, vec![], 7));
+        assert_eq!(out[9], 1);
+        assert_eq!(out[12..20], [1, 2, 3, 0, 0, 0, 0, 0]);
+        // Taken: a second echo under the same ID finds nothing.
+        let n = store.take(2, |f| write_echo(&mut out, 2, 1, false, f, Some(8)));
+        assert_eq!(driver_reads(&out[..n]), (2, 0, 0, 0, vec![], 8));
+        assert_eq!(out[12..20], [0; 8]);
+        // CAN FD with BRS, 12 bytes (DLC 9).
+        let data: Vec<u8> = (0..12).collect();
+        let b = host_frame(5, 0x7FF, 9, frame_flag::FD | frame_flag::BRS, &data, true, true);
+        store.insert(&parse_host_frame(&b).unwrap());
+        let n = store.take(5, |f| write_echo(&mut out, 5, 0, true, f, Some(9)));
+        assert_eq!(n, 80);
+        assert_eq!(driver_reads(&out[..n]), (5, 0x7FF, 9, frame_flag::FD | frame_flag::BRS, vec![], 9));
+        assert_eq!(out[12..24], data[..]);
+        assert_eq!(out[24..76], [0; 52]);
+    }
+
+    #[test]
+    fn echo_store_same_id_oldest_first_and_full() {
+        let mut store = EchoStore::<2>::new();
+        let mut ids = Vec::new();
+        for id in [0x10, 0x11, 0x12] {
+            let b = host_frame(0, id, 0, 0, &[], false, false);
+            ids.push(store.insert(&parse_host_frame(&b).unwrap()));
+        }
+        // The third doesn't fit.
+        assert_eq!(ids, [true, true, false]);
+        let can_id = |store: &mut EchoStore<2>| store.take(0, |f| f.map(|f| f.can_id));
+        assert_eq!(can_id(&mut store), Some(0x10));
+        // A freed slot is reused, and the newer frame comes after the older one.
+        let b = host_frame(0, 0x13, 0, 0, &[], false, false);
+        assert!(store.insert(&parse_host_frame(&b).unwrap()));
+        assert_eq!(can_id(&mut store), Some(0x11));
+        assert_eq!(can_id(&mut store), Some(0x13));
+        assert_eq!(can_id(&mut store), None);
+        // Cleared: nothing left.
+        let b = host_frame(4, 0x14, 0, 0, &[], false, false);
+        store.insert(&parse_host_frame(&b).unwrap());
+        store.clear();
+        assert_eq!(store.take(4, |f| f.is_some()), false);
     }
 
     #[test]

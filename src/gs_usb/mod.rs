@@ -9,12 +9,15 @@
 
 pub mod proto;
 
+use core::cell::RefCell;
 use core::future::poll_fn;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::task::Poll;
 
 use defmt::{debug, info, warn};
 use embassy_executor::Spawner;
+use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_usb::control::{InResponse, OutResponse, Recipient, Request, RequestType};
 use embassy_usb::driver::{Direction, Endpoint as _, EndpointAddress, EndpointIn as _, EndpointOut as _};
 use embassy_usb::{Builder, Handler, UsbDevice};
@@ -61,6 +64,17 @@ type EpIn = <UsbDriver as embassy_usb::driver::Driver<'static>>::EndpointIn;
 static TIMESTAMPS: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 /// Per channel: started anew since the IN task last looked, so the bus state it last reported is void.
 static STARTED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+
+/// Frames per channel kept for their echoes: the driver has at most 10 in flight per channel; more only from host
+/// software that doesn't wait for echoes (their echoes then come without the frame).
+const ECHO_SLOTS: usize = 16;
+type EchoStore = BlockingMutex<CriticalSectionRawMutex, RefCell<proto::EchoStore<ECHO_SLOTS>>>;
+/// Per channel: the frames sent and not echoed yet, as the host sent them, for their echoes. Kept here, not in the
+/// channel's queues: a frame in every event costs ~8 % of the throughput where the CPU is the limit.
+static ECHOES: [EchoStore; 2] = [
+    BlockingMutex::new(RefCell::new(proto::EchoStore::new())),
+    BlockingMutex::new(RefCell::new(proto::EchoStore::new())),
+];
 
 /// Builds the USB device and starts its tasks.
 pub fn start(spawner: Spawner, driver: UsbDriver, serial: [u8; serial_number::LEN]) {
@@ -151,6 +165,7 @@ impl Control {
             if !chan.post(Ctrl::Reset) {
                 warn!("gs_usb: CAN{}: reset not queued", i + 1);
             }
+            ECHOES[i].lock(|s| s.borrow_mut().clear());
         }
     }
 
@@ -160,6 +175,8 @@ impl Control {
             proto::Mode::Reset => {
                 info!("gs_usb: CAN{}: reset", ch + 1);
                 TIMESTAMPS[ch].store(false, Ordering::Relaxed);
+                // The host frees its slots itself: no echoes come for the frames kept.
+                ECHOES[ch].lock(|s| s.borrow_mut().clear());
                 accepted(chan.post(Ctrl::Reset))
             }
             proto::Mode::Start(flags) => {
@@ -193,6 +210,7 @@ impl Control {
                 info!("gs_usb: CAN{}: start, flags {=u32:#x}", ch + 1, flags.0);
                 TIMESTAMPS[ch].store(flags.hw_timestamp(), Ordering::Relaxed);
                 STARTED[ch].store(true, Ordering::Relaxed);
+                ECHOES[ch].lock(|s| s.borrow_mut().clear());
                 // Both or neither: the queue holds 4 requests, and the task empties it quickly.
                 accepted(chan.post(Ctrl::Init(config)) && chan.post(Ctrl::Start))
             }
@@ -410,6 +428,10 @@ async fn transmit(b: &[u8]) {
         warn!("gs_usb: frame for channel {}", f.channel);
         return;
     };
+    // Kept for its echo, whatever becomes of it (sent, dropped or refused).
+    if !ECHOES[f.channel as usize].lock(|s| s.borrow_mut().insert(&f)) {
+        debug!("gs_usb: CAN{}: echo store full, echo without the frame", f.channel + 1);
+    }
     // A remote frame's DLC is its length; a classic DLC above 8 (Linux's len8_dlc) sends 8 bytes, with DLC 8.
     let len = if f.remote() { f.dlc.min(8) } else { f.data.len() as u8 };
     let frame = if f.error() {
@@ -587,9 +609,7 @@ fn write_event(ev: &Event, ch: usize, last_state: &mut Option<BusState>, out: &m
             let data = if frame.is_remote_frame() { &[][..] } else { frame.data() };
             proto::write_frame(out, &h, data, ts(*t))
         }),
-        Event::Echo { sent, tag, ts: t } => {
-            out.push(|out| proto::write_echo(out, *tag, channel, sent.fd, ts(*t)))
-        }
+        Event::Echo { sent, tag, ts: t } => echo(out, ch, *tag, sent.fd, ts(*t)),
         Event::Dropped {
             sent,
             tag,
@@ -609,7 +629,7 @@ fn write_event(ev: &Event, ch: usize, last_state: &mut Option<BusState>, out: &m
             };
             let e = proto::ErrorFrame::dropped(reason, c);
             out.push(|out| proto::write_error(out, channel, &e, overflow(ch), ts(*t)));
-            out.push(|out| proto::write_echo(out, *tag, channel, sent.fd, ts(*t)));
+            echo(out, ch, *tag, sent.fd, ts(*t));
         }
         Event::State {
             state,
@@ -643,6 +663,14 @@ fn write_event(ev: &Event, ch: usize, last_state: &mut Option<BusState>, out: &m
             }
         }
     }
+}
+
+/// Adds the echo of channel `ch`'s frame `echo_id` to `out`, with the frame as the host sent it if it was kept.
+fn echo(out: &mut InFrames, ch: usize, echo_id: u32, fd: bool, ts: Option<u32>) {
+    ECHOES[ch].lock(|s| {
+        s.borrow_mut()
+            .take(echo_id, |f| out.push(|out| proto::write_echo(out, echo_id, ch as u8, fd, f, ts)))
+    });
 }
 
 /// [`proto::frame_flag::OVERFLOW`] if channel `ch` lost received frames since the last frame sent to the host.

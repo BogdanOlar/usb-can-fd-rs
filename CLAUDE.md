@@ -22,7 +22,19 @@ In order of priority:
      controller;
    - **when** each frame was received: accurate timestamps (see "Timestamps").
 3. **Work with Linux hosts** through the mainline `gs_usb` driver, so users need nothing out of tree. On the way
-   there, the `wscanfd` driver (see "Host interfaces"). Other host software is not a target.
+   there, the `wscanfd` driver (see "Host interfaces").
+4. **Work with Windows (and macOS) host software** that speaks `gs_usb` to the device directly, over WinUSB or
+   libusb (added 5 Dec 2026, user; below goals 1-3): e.g. python-can's `gs_usb` interface, the candleLight project's
+   `candle_api`/`candle.dll` (cangaroo on Windows). These have no kernel driver in between, so they see what the
+   firmware sends as it is. Known so far:
+   - echoes must carry the sent frame (ID, DLC, flags, data): python-can turns each echo into a `can.Message` with
+     `is_rx=False` from the echo's own fields. Done 5 Dec 2026 (`EchoStore` in `gs_usb`); the Linux driver ignores
+     them. python-can's `gs_usb` sends every frame with `echo_id` 0 and doesn't wait for echoes, so the store
+     matches equal IDs oldest first and has room for 16 per channel (more: their echoes come without the frame);
+   - python-can's `gs_usb` package writes frames to endpoint **0x02** (candleLight's OUT endpoint); ours is 0x01.
+     Not changed yet: to decide (check older kernels' `gs_usb` too, which may also expect 0x02);
+   - Windows binds WinUSB by itself only with Microsoft OS descriptors (candleLight_fw has them; we don't): without
+     them, users bind it with Zadig. Not done yet.
 
 ## Host interfaces
 
@@ -220,7 +232,8 @@ M_CAN user manual (v3.3.1, same NBTP/DBTP layout as this chip's 3.2.1; checked 5
   references do the same. Later, if needed: M_CAN hardware timestamps (HAL work), and latching the clock at USB SOF
   for the `TIMESTAMP` request (as CANnectivity can).
 - Echoes carry no data the driver reads: send the header and the timestamp at the full length, data bytes zeroed
-  (no copy needed).
+  (no copy needed). Changed 5 Dec 2026 for goal 4: echoes carry the frame as the host sent it, kept in `gs_usb`'s
+  `EchoStore` (not in the channel's events, which would cost ~8 %).
 
 **USB device details:** VID:PID 1d50:606f. Strings (decided 5 Dec 2026): our own manufacturer and product strings
 (not Waveshare's, candleLight's or "LinkLayer Labs" / "CANtact Pro"), and the EEPROM serial number as the serial
@@ -302,6 +315,7 @@ the two ports), timestamps (monotonic, close to the host clock). Then part B of 
 | Location (user, 4 Dec 2026) | Own repo next to the HAL; the HAL is a path dependency. |
 | Licence (user, 4 Dec 2026) | MIT OR Apache-2.0, as the HAL and PAC. |
 | Goals (user, 4 Dec 2026) | Throughput first, error reporting second, Linux host compatibility third. |
+| Windows (user, 5 Dec 2026) | Fourth goal: `gs_usb` host software on Windows/macOS (python-can, candle_api). |
 | Host interfaces (user, 4 Dec 2026) | `gs_usb` is the target, `wscanfd` the milestone on the way; one per build, by crate feature. |
 | `gs-usb` USB ID (user, 4 Dec 2026) | 1d50:606f (candleLight's). |
 | Other software (user, 5 Dec 2026) | Plan without changes to anything but this firmware and our `wscanfd`: no upstream `gs_usb` patch (the former milestone 7 is dropped), no protocol extensions the mainline driver doesn't know. |
@@ -580,8 +594,9 @@ kernel and sockets, and the driver allows at most 10 frames in flight per channe
 
 | Window | 1 | 2 | 4 | 8 | 10 (part A: 16) |
 |---|---|---|---|---|---|
-| `gs_usb`, frames/s | **3650** | **7697** | **7879** | **8025** | **8030** |
-| `gs_usb`, echo latency median ms | 0.25 | 0.25 | 0.50 | 0.99 | 1.24 |
+| `gs_usb`, frames/s | **3714** | **7277** | **7842** | **7931** | **7934** |
+| `gs_usb`, echo latency median ms | 0.26 | 0.26 | 0.50 | 1.00 | 1.25 |
+| `gs_usb`, echoes without the frame (68ec1cb) | 3650 | 7697 | 7879 | 8025 | 8030 |
 | `gs_usb` before the ceiling work, frames/s | 3599 | 6655 | 7124 | 7193 | 7200 |
 | `wscanfd` milestone 5, part A | 2953 | 5258 | 7456 | 7917 | 7998 |
 | `wscanfd` now (step 2), part A | 2986 | 5109 | 6868 | 7375 | 7339 |
@@ -590,7 +605,7 @@ kernel and sockets, and the driver allows at most 10 frames in flight per channe
   - Window 1 beats `wscanfd` by ~25 % even with the kernel in the loop; stock is still ahead there (its echo doesn't
     wait for the ACK, so its round trip doesn't include the frame's ~120 us on the bus): the price of goal 2.
   - From window 2 on, ahead of stock and of `wscanfd` at milestone 5; windows 8 and 10 at the bus limit (~8000).
-  - Measured 5 Dec 2026 after the select copies were removed (commit 68ec1cb); `gs_usb_test.py` 31/31 on that build.
+  - Measured 5 Dec 2026 with echoes carrying the frame (`EchoStore`, goal 4); `gs_usb_test.py` 31/31 on that build.
     Part A has no kernel, so the columns aren't comparable one to one.
   - Before the ceiling work (first row below the medians) it levelled off at ~7200 frames/s: the firmware's CPU, see
     "The ~7200 ceiling" below. Measured again after it (5 Dec 2026): `gs_usb_test.py` 31/31, `bench` 39/39, bursts
@@ -628,6 +643,10 @@ Echoes carrying the whole frame again (experiment, 5 Dec 2026, on top of the las
 bursts 7428 / 7445, both 7409 (-8 %); window 1 / 2 / 4 / 8 / 10: 3689 / 6982 / 7363 / 7405 / 7406 (window 1 the same,
 2-10 -6 to -9 %); extended-ID bursts unchanged (bus-limited). So the frame in the event costs ~8 % wherever the CPU
 is the limit: keep it out of `gs-usb`'s echoes.
+
+Echoes carrying the frame from `gs_usb`'s `EchoStore` instead (goal 4, 5 Dec 2026, kept): standard-ID bursts
+8046 / 8054, both 8043 (at the bus limit, -0.5 % at most); window 1 / 2 / 4 / 8 / 10: 3714 / 7277 / 7842 / 7931 /
+7934 (window 2 -5 %, the rest within ~1 %); extended-ID bursts unchanged; `gs_usb_test.py` 31/31.
 
 Candidates if more is needed (window 1 and 2 are latency, not CPU): the IN task (~22 us per USB transfer, two transfers per frame); the HAL's `arm_in` runs
 the whole USB interrupt handler on every IN arm (USB.15 workaround), even with no OUT completed (HAL change: ask);
