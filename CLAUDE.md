@@ -31,10 +31,17 @@ In order of priority:
      `is_rx=False` from the echo's own fields. Done 5 Dec 2026 (`EchoStore` in `gs_usb`); the Linux driver ignores
      them. python-can's `gs_usb` sends every frame with `echo_id` 0 and doesn't wait for echoes, so the store
      matches equal IDs oldest first and has room for 16 per channel (more: their echoes come without the frame);
-   - python-can's `gs_usb` package writes frames to endpoint **0x02** (candleLight's OUT endpoint); ours is 0x01.
-     Not changed yet: to decide (check older kernels' `gs_usb` too, which may also expect 0x02);
-   - Windows binds WinUSB by itself only with Microsoft OS descriptors (candleLight_fw has them; we don't): without
-     them, users bind it with Zadig. Not done yet.
+   - endpoints **0x81 IN and 0x02 OUT**, as candleLight (5 Dec 2026; was 0x01 OUT): python-can's `gs_usb` package
+     hardcodes them, and so does Linux's `gs_usb` **up to 6.12** (`GS_USB_ENDPOINT_IN 1`, `GS_USB_ENDPOINT_OUT 2`;
+     from 6.13 it takes the first bulk IN and OUT). With 0x01, every kernel up to 6.12 LTS couldn't send;
+     `candle_api` takes whichever bulk pipes the interface has;
+   - Windows binds WinUSB by itself through an **MS OS 2.0 descriptor set** (5 Dec 2026; BOS platform capability,
+     vendor request 0x20 to the device, index 7): compatible ID `WINUSB` and candleLight's device interface GUID
+     `{c15b4308-04d3-11e6-b3ea-6057189e6443}`, which `candle_api` looks devices up by. Windows 8.1 and later;
+     candleLight_fw uses MS OS 1.0 descriptors (string 0xEE) instead, which also cover Windows 7. Checked on the
+     board from Linux (5 Dec 2026): bcdUSB 2.10, BOS with the platform capability, the 162-byte set read back with
+     `WINUSB` and the GUID; `gs_usb_test.py` 31/31 with OUT on 0x02, bursts unchanged. Not tested on Windows yet
+     (no Windows machine here), nor on a kernel up to 6.12.
 
 ## Host interfaces
 
@@ -136,7 +143,8 @@ From mainline `gs_usb.c` and two device-side implementations, all read 5 Dec 202
 
 **The protocol as the driver uses it.** Little endian throughout.
 - **USB:** one interface (number 0, vendor class), and the driver takes its first bulk IN and first bulk OUT
-  endpoint. **Both channels share them**: every frame carries its channel number.
+  endpoint (up to Linux 6.12: always 0x81 and 0x02). **Both channels share them**: every frame carries its channel
+  number.
 - **Control requests** (vendor, to the interface; `wValue` = channel where it applies):
   - at probe: `HOST_FORMAT` (byte order word, accept it), `DEVICE_CONFIG` (channel count - 1, sw and hw version),
     then per channel `BT_CONST` (feature bits, CAN clock, timing limits) and `BT_CONST_EXT` (data phase limits);
@@ -399,7 +407,8 @@ Code:
 - `src/gs_usb/proto.rs`: the `gs_usb` control requests and their replies, frames both ways, error frames (state
   changes, bus errors, restart, dropped frames). No hardware access; 17 host tests that read and write frames as the
   driver does.
-- `src/gs_usb/mod.rs`: the USB device (1d50:606f, interface 0, bulk 0x81 IN and 0x01 OUT shared by both channels);
+- `src/gs_usb/mod.rs`: the USB device (1d50:606f, interface 0, bulk 0x81 IN and 0x02 OUT shared by both channels;
+  MS OS 2.0 descriptors for WinUSB);
   the control handler (synchronous: checks timings against the HAL limits and keeps them per channel, `MODE` goes to
   the channel task with `post`, `GET_STATE` from `bus_status()`); the OUT task (one frame per transfer into the
   channel's `tx` queue, tag = `echo_id`; a frame that can't be built is reported `Dropped`, so the host gets its slot

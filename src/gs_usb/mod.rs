@@ -1,11 +1,13 @@
 //! The `gs_usb` host interface: the USB device Linux's mainline `gs_usb` driver binds to (1d50:606f).
 //!
-//! One vendor interface with two bulk endpoints, shared by both channels (every frame carries its channel): 0x01 OUT,
+//! One vendor interface with two bulk endpoints, shared by both channels (every frame carries its channel): 0x02 OUT,
 //! frames to send; 0x81 IN, received frames, echoes and error frames, one per transfer. Configuration goes through
 //! vendor control requests ([`proto::Request`]), answered at once: what a channel must do is posted to its task
 //! ([`can_chan::Chan::post`]), and `GET_STATE` reads the snapshot the task keeps.
 //!
-//! While a channel's queue of frames to send is full, 0x01 isn't read: the host waits (NAKs), nothing is dropped.
+//! While a channel's queue of frames to send is full, 0x02 isn't read: the host waits (NAKs), nothing is dropped.
+//!
+//! The device also carries an MS OS 2.0 descriptor set, so Windows binds WinUSB to it without a driver installed.
 
 pub mod proto;
 
@@ -20,7 +22,7 @@ use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_usb::control::{InResponse, OutResponse, Recipient, Request, RequestType};
 use embassy_usb::driver::{Direction, Endpoint as _, EndpointAddress, EndpointIn as _, EndpointOut as _};
-use embassy_usb::{Builder, Handler, UsbDevice};
+use embassy_usb::{Builder, Handler, UsbDevice, msos};
 use lpc54616_hal::can::{self, BitTimingLimits, BusState, Id};
 use lpc54616_hal::{peripherals, usb};
 use static_cell::{ConstStaticCell, StaticCell};
@@ -35,6 +37,12 @@ const MPS: u16 = 512;
 const SW_VERSION: u32 = 2;
 /// `DEVICE_CONFIG`'s hardware version.
 const HW_VERSION: u32 = 1;
+
+/// The vendor request that reads the MS OS 2.0 descriptor set (to the device, so it can't be taken for a `gs_usb`
+/// request, which goes to the interface).
+const MSOS_VENDOR_CODE: u8 = 0x20;
+/// candleLight's device interface GUID: `candle_api` (cangaroo on Windows) looks for devices by it.
+const DEVICE_INTERFACE_GUID: &str = "{c15b4308-04d3-11e6-b3ea-6057189e6443}";
 
 /// The features reported in `BT_CONST`. Not reported: triple sampling (the M_CAN has none), identify (the LEDs
 /// aren't understood yet), user ID, termination (switches on the board), packet padding.
@@ -94,6 +102,7 @@ pub fn start(spawner: Spawner, driver: UsbDriver, serial: [u8; serial_number::LE
 
     static CONFIG_DESC: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; 256]);
     static BOS_DESC: ConstStaticCell<[u8; 64]> = ConstStaticCell::new([0; 64]);
+    static MSOS_DESC: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; 256]);
     // Holds the longest control reply (`BT_CONST_EXT`, 72 bytes).
     static CONTROL_BUF: ConstStaticCell<[u8; 128]> = ConstStaticCell::new([0; 128]);
     static HANDLER: StaticCell<Control> = StaticCell::new();
@@ -102,16 +111,26 @@ pub fn start(spawner: Spawner, driver: UsbDriver, serial: [u8; serial_number::LE
         config,
         CONFIG_DESC.take(),
         BOS_DESC.take(),
-        &mut [],
+        MSOS_DESC.take(),
         CONTROL_BUF.take(),
     );
+
+    // So Windows (8.1 and later) binds WinUSB by itself, with candleLight's device interface GUID: host software
+    // finds the device by it (candle_api) or through libusb (python-can).
+    builder.msos_descriptor(msos::windows_version::WIN8_1, MSOS_VENDOR_CODE);
+    builder.msos_feature(msos::CompatibleIdFeatureDescriptor::new("WINUSB", ""));
+    builder.msos_feature(msos::RegistryPropertyFeatureDescriptor::new(
+        "DeviceInterfaceGUIDs",
+        msos::PropertyData::RegMultiSz(&[DEVICE_INTERFACE_GUID]),
+    ));
 
     let mut function = builder.function(0xFF, 0, 0);
     let mut interface = function.interface();
     let mut alt = interface.alt_setting(0xFF, 0, 0, None);
-    // The driver takes the interface's first bulk IN and first bulk OUT endpoint.
+    // 0x81 and 0x02, as candleLight: Linux's `gs_usb` used exactly these up to 6.12 (later it takes the first bulk
+    // IN and OUT endpoint), and so does python-can's `gs_usb` package.
     let ep_in = alt.endpoint_bulk_in(Some(EndpointAddress::from_parts(1, Direction::In)), MPS);
-    let ep_out = alt.endpoint_bulk_out(Some(EndpointAddress::from_parts(1, Direction::Out)), MPS);
+    let ep_out = alt.endpoint_bulk_out(Some(EndpointAddress::from_parts(2, Direction::Out)), MPS);
     drop(function);
     builder.handler(HANDLER.init(Control::new()));
     let device = builder.build();
@@ -396,7 +415,7 @@ fn timestamp_now() -> u32 {
 
 // ==== Frames ==========================================================================================================
 
-/// Reads frames to send on 0x01 (one per transfer) and queues each for its channel.
+/// Reads frames to send on 0x02 (one per transfer) and queues each for its channel.
 #[embassy_executor::task]
 async fn out_task(mut ep: EpOut) -> ! {
     let mut buf = [0u8; MPS as usize];
@@ -407,7 +426,7 @@ async fn out_task(mut ep: EpOut) -> ! {
             match ep.read_transfer(&mut buf).await {
                 Ok(n) => transmit(&buf[..n]).await,
                 Err(e) => {
-                    info!("gs_usb: 0x01 {}", e);
+                    info!("gs_usb: 0x02 {}", e);
                     break;
                 }
             }
@@ -415,7 +434,7 @@ async fn out_task(mut ep: EpOut) -> ! {
     }
 }
 
-/// Queues a frame from the host. Waits while its channel's queue is full (0x01 isn't read meanwhile).
+/// Queues a frame from the host. Waits while its channel's queue is full (0x02 isn't read meanwhile).
 async fn transmit(b: &[u8]) {
     let f = match proto::parse_host_frame(b) {
         Ok(f) => f,
