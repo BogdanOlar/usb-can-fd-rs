@@ -622,7 +622,14 @@ The first three rows had the profiling compiled in, which cost ~8 %. With both d
 (`burstboth`) still showed ~25 % in `memcpy`/`memclr`; the IN task's `select` over the two event queues moved each
 80-byte event three times, the channel task's `select4` each frame to send likewise. Both now wait with
 `poll_ready_to_receive` and then `try_receive` (only these tasks take from those queues): every standard-ID burst is
-at the bus limit. Candidates if more is needed (window 1 and 2 are latency, not CPU): the IN task (~22 us per USB transfer, two transfers per frame); the HAL's `arm_in` runs
+at the bus limit.
+
+Echoes carrying the whole frame again (experiment, 5 Dec 2026, on top of the last row; reverted): standard-ID
+bursts 7428 / 7445, both 7409 (-8 %); window 1 / 2 / 4 / 8 / 10: 3689 / 6982 / 7363 / 7405 / 7406 (window 1 the same,
+2-10 -6 to -9 %); extended-ID bursts unchanged (bus-limited). So the frame in the event costs ~8 % wherever the CPU
+is the limit: keep it out of `gs-usb`'s echoes.
+
+Candidates if more is needed (window 1 and 2 are latency, not CPU): the IN task (~22 us per USB transfer, two transfers per frame); the HAL's `arm_in` runs
 the whole USB interrupt handler on every IN arm (USB.15 workaround), even with no OUT completed (HAL change: ask);
 one lock per queued event instead of two (`Chan::push`); fewer copies of received frames (a HAL wait-until-readable
 for the RX FIFO, so the envelope isn't moved through the `select4` result either: HAL change, ask).
