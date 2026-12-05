@@ -489,6 +489,10 @@ Size (4 Dec, `opt-level = "s"`): 50 KB of flash, 40 KB of RAM.
 7. The LEDs.
 
 Later, if the repo goes public: a way to update the firmware without a J-Link, e.g. our own USB DFU mode.
+- `README.md` (committed 5 Dec 2026) is a first version. **Before publishing, rework its "Installing" section**
+  (user): step-by-step instructions for a stock adapter (first install; whether the ROM's USB ISP can replace the
+  probe there, e.g. its MSC or DFU mode, is untested) and for an adapter already running one of our builds
+  (`scripts/dfu-update.sh`, any build to any other).
 - `gs_usb` has no update request; candleLight adds a DFU runtime interface whose detach jumps to the STM32 ROM
   bootloader, and `dfu-util` does the rest.
 - **The LPC54616's boot ROM can do it** (UM10912 rev. 2.4, ch. 3 table 5 and ch. 5 table 80, read 5 Dec 2026): IAP

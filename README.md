@@ -1,0 +1,165 @@
+# usb-can-fd-rs
+
+Open-source firmware for the **Waveshare USB-CAN-FD-B**, a dual-channel isolated USB to CAN FD adapter built around
+an NXP LPC54616 (Cortex-M4F). Written in Rust with [Embassy](https://embassy.dev), on
+[`lpc54616-hal`](https://github.com/BogdanOlar/lpc54616-hal).
+
+> **Not official software.** This is an independent project, not made, endorsed or supported by Waveshare.
+> "Waveshare" is a trademark of its owner, used here only to name the hardware this firmware runs on. Installing it
+> replaces the adapter's original firmware: see [Installing](#installing) before you start.
+
+With this firmware the adapter is a **`gs_usb` device**, the protocol of the candleLight adapters:
+
+- **Linux:** the mainline `gs_usb` driver binds to it by itself (USB ID `1d50:606f`). Every SocketCAN tool works
+  (`ip link`, `candump`, `cansend`, `cangen`, …); nothing to install out of tree.
+- **Windows:** WinUSB binds by itself (MS OS 2.0 descriptors, Windows 8.1 and later), so software that speaks
+  `gs_usb` over WinUSB or libusb finds the adapter without a driver installation. Tested with cangaroo (see
+  [cangaroo](#cangaroo)). python-can's `gs_usb` interface is supported but not tested on Windows yet.
+
+## What it reports
+
+The goal is that the host can trust what it sees on the bus:
+
+- **Sent frames are echoed only once another node ACKed them.** "ACKed" means at least one node received the frame
+  without errors, the strongest guarantee CAN gives.
+- **Frames that couldn't be sent are reported**, with the reason, as an error frame just before the frame's echo:
+  no ACK within 1 s (`CAN_ERR_TX_TIMEOUT | CAN_ERR_ACK`), bus-off, or a failed one-shot attempt.
+- **Bus state changes** (error warning, error passive, bus-off, back to error active, restarted) as error frames,
+  with the error counters (TEC, REC). The counters are also in `ip -details -statistics`.
+- **Protocol errors** (bit 0, bit 1, stuff, form, CRC, ACK; nominal and data phase) as error frames, when the
+  interface has `berr-reporting on`.
+- **Lost received frames:** the overflow flag, which Linux turns into an RX-overflow error frame.
+- **Timestamps** in microseconds for received frames and echoes (Linux turns hardware timestamps on by itself).
+
+Both channels, CAN FD (bit rate switching, data phase up to 5 Mbit/s tested), listen-only,
+loopback and one-shot mode.
+
+## Performance
+
+Both CAN ports wired together, nothing else on the bus, Linux's `gs_usb` driver and raw CAN sockets, median of 3 runs:
+
+| Test | Frames/s |
+|---|---|
+| Burst, classic 8 bytes, extended IDs, 1 Mbit/s, one direction | 7104 |
+| Burst, CAN FD 64 bytes, 1/5 Mbit/s with BRS, one direction | 5882 |
+| At most 1 / 2 / 4 / 8 / 10 frames waiting for their echo, classic 8 bytes, standard IDs, 1 Mbit/s | 3714 / 7277 / 7842 / 7931 / 7934 |
+
+The bursts are at the limit of the bus; so are 8 and 10 frames in flight.
+
+## Limitations
+
+These come from the `gs_usb` protocol and the Linux driver, which this firmware uses as they are:
+
+- **A frame that couldn't be sent still counts as sent** in Linux's statistics, and the sending socket gets it back
+  as if it had been: `gs_usb` has no way to report a failed transmission. The error frame before its echo is the
+  only report; read error frames (`candump -e any,0:0,#FFFFFFFF`) to see it.
+- **Bus-off recovery is automatic:** the firmware reports bus-off, drops the frames in flight (each reported as
+  above), waits 100 ms, recovers and reports the restart. `ip link set … type can restart` and `restart-ms` aren't
+  available (the driver has no restart request).
+- An error frame can't say whether a protocol error happened in the nominal or the data phase.
+- Internal loopback (`loopback on` with `listen-only on`) is offered, but Linux refuses to send on a listen-only
+  interface; external loopback (`loopback on` alone) works.
+- Not done yet: the status LEDs (only PWR is lit), hardware filters, timestamps taken by the CAN controller
+  (they're taken when the firmware reads the frame, so they jitter by tens of microseconds).
+
+## Installing
+
+**Before anything else, back up the original firmware** if you may want it back: read the whole flash (512 KB from
+address 0) with your debug probe's tools. This project can't give you the original firmware.
+
+The first installation needs an SWD debug probe (tested with a SEGGER J-Link and
+[probe-rs](https://probe.rs)). After that, the firmware updates itself over USB.
+
+The firmware never writes the chip's EEPROM, where the adapter's serial number is kept; the serial number shows up
+as the USB serial string, so udev can tell two adapters apart.
+
+### Building and flashing with a probe
+
+You need Rust with the `thumbv7em-none-eabihf` target and probe-rs. The HAL is a path dependency: clone
+[`lpc54616-hal`](https://github.com/BogdanOlar/lpc54616-hal) next to this repository.
+
+```sh
+rustup target add thumbv7em-none-eabihf
+cargo run --release
+```
+
+`cargo run` flashes the adapter with probe-rs and shows the firmware's log.
+
+### Updating over USB
+
+Once this firmware runs, it can be updated without a probe: it offers a USB DFU interface, which hands the adapter
+over to the LPC54616 boot ROM's own DFU mode (USB ID `1fc9:001e`); `dfu-util` writes the new image and the ROM
+starts it.
+
+```sh
+sudo cp udev/70-usb-can-fd-rs.rules /etc/udev/rules.d/ && sudo udevadm control --reload   # then replug
+scripts/dfu-update.sh                     # builds and writes the default build
+scripts/dfu-update.sh --features gs-usb-cangaroo-compat   # any cargo build options
+```
+
+It needs `dfu-util`, `lsusb` and `cargo-binutils` (`rust-objcopy`). The udev rule gives the logged-in user access to
+the adapter (and to the boot ROM's DFU mode), so no root is needed. `dfu-util -l` shows the running version, e.g.
+`usb-can-fd-rs DFU 1.0.0 (abda5df)`. The ending "unable to read DFU status after completion" is harmless: the
+adapter had already started the new firmware.
+
+## Using it on Linux
+
+Channel 0 (`can0`, if no other CAN interface exists) is the port labelled CAN1 on the case, channel 1 is CAN2.
+
+```sh
+# Classic CAN at 1 Mbit/s; or CAN FD, 1 Mbit/s nominal and 5 Mbit/s data phase:
+sudo ip link set can0 up type can bitrate 1000000
+sudo ip link set can0 up type can bitrate 1000000 dbitrate 5000000 fd on
+# For protocol errors as error frames, add `berr-reporting on` to either command.
+# Frames and error frames, on every CAN interface:
+candump -e any,0:0,#FFFFFFFF
+```
+
+The CAN clock is 60 MHz, and Linux computes the bit timing for the bit rate you ask for.
+
+## cangaroo
+
+cangaroo picks bit timings from built-in tables, one per CAN clock, and has none for 60 MHz: it lists no bit rates
+for this adapter. The feature `gs-usb-cangaroo-compat` runs the CPU at 160 MHz instead of 180 MHz (about 11 % less
+CPU time), for an 80 MHz CAN clock that cangaroo knows:
+
+```sh
+scripts/dfu-update.sh --features gs-usb-cangaroo-compat
+```
+
+That build also leaves out the `GET_STATE` request, which crashes cangaroo 0.7.2 when a trace is stopped. As a
+result, `ip -details -statistics` shows no error counters with this build (error frames still carry them).
+
+## Builds
+
+One host interface per build, chosen by a cargo feature:
+
+| Feature | Host side |
+|---|---|
+| `gs-usb` (default) | `gs_usb`, USB ID `1d50:606f` |
+| `gs-usb-cangaroo-compat` | `gs-usb` for cangaroo (see above) |
+| `wscanfd` | an out-of-tree Linux driver, `wscanfd`; USB ID `04d8:0053`. Build with `--no-default-features --features wscanfd` |
+| `prof` (with any of the above) | logs CPU time per task and interrupt once a second, for development |
+
+## Tests
+
+- Protocol code, on the host:
+  `rustc --edition 2024 --test src/gs_usb/proto.rs -o target/gs-usb-proto-test && target/gs-usb-proto-test`
+  (and the same for `src/wscanfd/proto.rs`).
+- On the adapter, through Linux's `gs_usb` driver, with the two CAN ports wired together and nothing else on the
+  bus: `sudo python3 scripts/gs_usb_test.py` (frames both ways, timestamps, unACKed frames, one-shot, loopback,
+  listen-only, protocol errors, bursts; `bench` runs the benchmark above).
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
+
+at your option.
+
+## Contribution
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as
+defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
