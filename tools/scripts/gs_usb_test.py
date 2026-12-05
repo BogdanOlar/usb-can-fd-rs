@@ -4,7 +4,7 @@
 Both CAN ports of one adapter wired together (can0 = CAN1, can1 = CAN2), nothing else on the bus. Needs root
 (ip link). Standard library only.
 
-usage: sudo python3 scripts/gs_usb_test.py [--if0 can0 --if1 can1] [test ...]
+usage: sudo python3 tools/scripts/gs_usb_test.py [--if0 can0 --if1 can1] [test ...]
 tests: roundtrip timestamps noack oneshot loopback listenonly buserror burst   (default: all of these)
        bench: the benchmark (bursts and the echo window test, 3 runs each, medians; a few minutes)
        window: the window test alone; burststd: bursts of standard-ID frames (the window test's frames)

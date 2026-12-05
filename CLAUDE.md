@@ -54,9 +54,9 @@ In order of priority:
 | `src/serial_number.rs` | The serial number from the EEPROM (read-only). |
 | `src/version.rs`, `build.rs` | The version (from Cargo.toml) and `git describe` of the build. |
 | `src/prof.rs` | Profiling (feature `prof`). |
-| `scripts/gs_usb_test.py` | Board tests and the benchmark through Linux's `gs_usb` (needs root). |
-| `scripts/dfu-update.sh` | Builds and writes a firmware over USB with `dfu-util`. |
-| `udev/70-usb-can-fd-rs.rules` | User access to the adapter and to the boot ROM's DFU mode. |
+| `tools/scripts/gs_usb_test.py` | Board tests and the benchmark through Linux's `gs_usb` (needs root). |
+| `tools/scripts/dfu-update.sh` | Builds and writes a firmware over USB with `dfu-util`. |
+| `tools/udev/70-usb-can-fd-rs.rules` | User access to the adapter and to the boot ROM's DFU mode. |
 
 ### Features
 
@@ -240,7 +240,7 @@ interrupts off, clears every NVIC line, holds both M_CANs in reset (off the bus)
 The ROM then enumerates as **1fc9:001e** (DFU 1.1, alt 0 "FLASH", alt 1 "RAM", 512-byte transfers); `dfu-util -a 0
 -D firmware.bin` writes the flash from address 0 (the binary from `rust-objcopy -O binary` already has the vector
 checksum and ECRP), and the ROM starts the new image by itself. The firmware's DFU runtime interface (`src/dfu.rs`,
-interface 1, "usb-can-fd-rs DFU <version>") does `DFU_DETACH` -> LEDs -> 50 ms -> ROM. `scripts/dfu-update.sh`
+interface 1, "usb-can-fd-rs DFU <version>") does `DFU_DETACH` -> LEDs -> 50 ms -> ROM. `tools/scripts/dfu-update.sh`
 finds the adapter by any of its IDs (1d50:606f, 04d8:0053, 1fc9:001e), so any build replaces any other.
 - `embassy-usb` panics if a string descriptor doesn't fit the control buffer: it's 128 bytes in both builds, checked
   at compile time against `dfu::CONTROL_BUF_MIN`.
@@ -252,7 +252,7 @@ Both CAN ports wired together, nothing else on the bus. Bus limits: ~8000 frames
 standard-ID frames at 1 Mbit/s (~7100 with extended IDs), ~5900 one way for FD 64-byte frames at 1/5 Mbit/s with
 BRS.
 
-`sudo python3 scripts/gs_usb_test.py bench`: 3 runs, medians; a run that loses frames or reports errors is a
+`sudo python3 tools/scripts/gs_usb_test.py bench`: 3 runs, medians; a run that loses frames or reports errors is a
 failure, not a number. Latest (milestone 7, with the LEDs):
 
 | Case | Frames/s |
@@ -288,11 +288,11 @@ What was learned getting there:
 - **Host tests** (protocol code only):
   `rustc --edition 2024 --test src/gs_usb/proto.rs -o target/gs-usb-proto-test && target/gs-usb-proto-test` and
   `rustc --edition 2024 --test src/wscanfd/proto.rs -o target/proto-test && target/proto-test`.
-- **Board tests:** `sudo python3 scripts/gs_usb_test.py [test ...]`: `roundtrip timestamps noack oneshot loopback
+- **Board tests:** `sudo python3 tools/scripts/gs_usb_test.py [test ...]`: `roundtrip timestamps noack oneshot loopback
   listenonly buserror burst` by default; `bench`, `window`, `burststd`, `burstboth` on request. Ports wired
   together, `gs-usb` build flashed.
 - **Run:** `cargo run --release` flashes with probe-rs (SWD) and shows the defmt log over RTT. Without a probe:
-  `scripts/dfu-update.sh [cargo options]`.
+  `tools/scripts/dfu-update.sh [cargo options]`.
 - **Profiling:** feature `prof`: CPU time and polls per task, idle time, time per interrupt, once a second while the
   CAN channels are busy. With `PC_SAMPLING = true` in `src/prof.rs`, SysTick samples PC/LR at ~8 kHz and logs them
   once (`pcs …` lines; map with `addr2line -e <elf> -f -i -C`).

@@ -1,5 +1,5 @@
-# Access for the logged-in user, so `dfu-util` works without root (scripts/dfu-update.sh). Install with:
-#   sudo cp udev/70-usb-can-fd-rs.rules /etc/udev/rules.d/ && sudo udevadm control --reload
+# Access for the logged-in user, so `dfu-util` works without root (tools/scripts/dfu-update.sh). Install with:
+#   sudo cp tools/udev/70-usb-can-fd-rs.rules /etc/udev/rules.d/ && sudo udevadm control --reload
 # then replug the adapter.
 
 # The adapter running this firmware: `dfu-util` sends DFU_DETACH to its DFU interface (interface 1; the host

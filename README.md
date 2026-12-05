@@ -92,9 +92,9 @@ over to the LPC54616 boot ROM's own DFU mode (USB ID `1fc9:001e`); `dfu-util` wr
 starts it.
 
 ```sh
-sudo cp udev/70-usb-can-fd-rs.rules /etc/udev/rules.d/ && sudo udevadm control --reload   # then replug
-scripts/dfu-update.sh                     # builds and writes the default build
-scripts/dfu-update.sh --features gs-usb-cangaroo-compat   # any cargo build options
+sudo cp tools/udev/70-usb-can-fd-rs.rules /etc/udev/rules.d/ && sudo udevadm control --reload   # then replug
+tools/scripts/dfu-update.sh                     # builds and writes the default build
+tools/scripts/dfu-update.sh --features gs-usb-cangaroo-compat   # any cargo build options
 ```
 
 It needs `dfu-util`, `lsusb` and `cargo-binutils` (`rust-objcopy`). The udev rule gives the logged-in user access to
@@ -188,7 +188,7 @@ lists no bit rates for this adapter. The feature `gs-usb-cangaroo-compat` runs t
 (about 11 % less CPU time), for an 80 MHz CAN clock that cangaroo knows:
 
 ```sh
-scripts/dfu-update.sh --features gs-usb-cangaroo-compat
+tools/scripts/dfu-update.sh --features gs-usb-cangaroo-compat
 ```
 
 That build also leaves out the `GET_STATE` request: cangaroo 0.7.2 polls it while closing the device and crashes
@@ -219,7 +219,7 @@ One host interface per build, chosen by a cargo feature:
   `rustc --edition 2024 --test src/gs_usb/proto.rs -o target/gs-usb-proto-test && target/gs-usb-proto-test`
   (and the same for `src/wscanfd/proto.rs`).
 - On the adapter, through Linux's `gs_usb` driver, with the two CAN ports wired together and nothing else on the
-  bus: `sudo python3 scripts/gs_usb_test.py` (frames both ways, timestamps, unACKed frames, one-shot, loopback,
+  bus: `sudo python3 tools/scripts/gs_usb_test.py` (frames both ways, timestamps, unACKed frames, one-shot, loopback,
   listen-only, protocol errors, bursts; `bench` runs the benchmark above).
 
 ## License
