@@ -44,3 +44,5 @@ gs-usb = []
 # The protocol of the Linux `wscanfd` driver (USB 04d8:0053): the stepping stone. Build with
 # `--no-default-features --features wscanfd`.
 wscanfd = []
+# Profiling (`src/prof.rs`): CPU time per task and per interrupt, logged once a second. Off by default.
+prof = ["embassy-executor/trace"]

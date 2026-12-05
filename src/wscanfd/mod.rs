@@ -336,10 +336,10 @@ async fn records_task(mut ep: EpIn, idx: usize) -> ! {
 }
 
 /// What an event's record holds (frame, echo, time), if the protocol has a record for it.
-fn record_parts(e: &Event) -> Option<(&lpc54616_hal::can::Frame, bool, embassy_time::Instant)> {
+fn record_parts(e: &Event) -> Option<(&lpc54616_hal::can::Frame, bool, crate::can_chan::Timestamp)> {
     match e {
         Event::Rx { frame, ts } => Some((frame, false, *ts)),
-        Event::Echo { frame, ts, .. } => Some((frame, true, *ts)),
+        Event::Echo { sent: frame, ts, .. } => Some((frame, true, *ts)),
         Event::Dropped { .. } | Event::State { .. } | Event::BusError { .. } => None,
     }
 }
@@ -348,8 +348,8 @@ fn record_parts(e: &Event) -> Option<(&lpc54616_hal::can::Frame, bool, embassy_t
 fn write_record(e: &Event, out: &mut [u8]) -> Option<usize> {
     use lpc54616_hal::can::Id;
     let (frame, echo, ts) = record_parts(e)?;
-    // 100 us ticks.
-    let ts = (ts.as_micros() / 100) as u32;
+    // 100 us ticks (`Timestamp`'s unit in this build).
+    let ts = ts.0;
     let (id, extended) = match frame.id() {
         Id::Standard(s) => (s.as_raw() as u32, false),
         Id::Extended(x) => (x.as_raw(), true),

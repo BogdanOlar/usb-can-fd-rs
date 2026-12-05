@@ -14,7 +14,6 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use defmt::{debug, info, warn};
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
-use embassy_time::Instant;
 use embassy_usb::control::{InResponse, OutResponse, Recipient, Request, RequestType};
 use embassy_usb::driver::{Direction, Endpoint as _, EndpointAddress, EndpointIn as _, EndpointOut as _};
 use embassy_usb::{Builder, Handler, UsbDevice};
@@ -22,7 +21,7 @@ use lpc54616_hal::can::{self, BitTimingLimits, BusState, Id};
 use lpc54616_hal::{peripherals, usb};
 use static_cell::{ConstStaticCell, StaticCell};
 
-use crate::can_chan::{self, CHANNELS, Ctrl, DropReason, Event, TxRequest};
+use crate::can_chan::{self, CHANNELS, Ctrl, DropReason, Event, Timestamp, TxRequest};
 use crate::serial_number;
 
 /// Bulk max packet size (high speed).
@@ -373,7 +372,7 @@ impl Handler for Control {
 
 /// The device's microsecond clock, as frames carry it (wraps every 71 minutes; the driver keeps track).
 fn timestamp_now() -> u32 {
-    Instant::now().as_micros() as u32
+    Timestamp::now().0
 }
 
 // ==== Frames ==========================================================================================================
@@ -433,13 +432,12 @@ async fn transmit(b: &[u8]) {
                 f.channel + 1,
                 f.can_id
             );
-            let placeholder = can_chan::make_frame(0, false, false, f.fd(), false, 0, &[]).unwrap();
             chan.events
                 .send(Event::Dropped {
-                    frame: placeholder,
+                    sent: can_chan::Sent { fd: f.fd() },
                     tag: f.echo_id,
                     reason: DropReason::Failed,
-                    ts: Instant::now(),
+                    ts: Timestamp::now(),
                 })
                 .await;
         }
@@ -548,7 +546,7 @@ fn can_state(s: BusState) -> proto::CanState {
 /// - state change: an error frame (`CRTL` or `BUSOFF`, with TEC/REC); leaving bus-off: `RESTARTED` first;
 /// - protocol errors: one error frame for both phases.
 fn write_event(ev: &Event, ch: usize, last_state: &mut Option<BusState>, out: &mut InFrames) {
-    let ts = |t: Instant| TIMESTAMPS[ch].load(Ordering::Relaxed).then_some(t.as_micros() as u32);
+    let ts = |t: Timestamp| TIMESTAMPS[ch].load(Ordering::Relaxed).then_some(t.0);
     let channel = ch as u8;
     match ev {
         Event::Rx { frame, ts: t } => out.push(|out| {
@@ -576,11 +574,11 @@ fn write_event(ev: &Event, ch: usize, last_state: &mut Option<BusState>, out: &m
             let data = if frame.is_remote_frame() { &[][..] } else { frame.data() };
             proto::write_frame(out, &h, data, ts(*t))
         }),
-        Event::Echo { frame, tag, ts: t } => {
-            out.push(|out| proto::write_echo(out, *tag, channel, frame.is_fd(), ts(*t)))
+        Event::Echo { sent, tag, ts: t } => {
+            out.push(|out| proto::write_echo(out, *tag, channel, sent.fd, ts(*t)))
         }
         Event::Dropped {
-            frame,
+            sent,
             tag,
             reason,
             ts: t,
@@ -598,7 +596,7 @@ fn write_event(ev: &Event, ch: usize, last_state: &mut Option<BusState>, out: &m
             };
             let e = proto::ErrorFrame::dropped(reason, c);
             out.push(|out| proto::write_error(out, channel, &e, overflow(ch), ts(*t)));
-            out.push(|out| proto::write_echo(out, *tag, channel, frame.is_fd(), ts(*t)));
+            out.push(|out| proto::write_echo(out, *tag, channel, sent.fd, ts(*t)));
         }
         Event::State {
             state,

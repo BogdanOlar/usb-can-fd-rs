@@ -15,6 +15,8 @@ compile_error!("pick a host interface: feature `gs-usb` (the default) or `wscanf
 mod can_chan;
 #[cfg(feature = "gs-usb")]
 mod gs_usb;
+#[cfg(feature = "prof")]
+mod prof;
 mod serial_number;
 #[cfg(feature = "wscanfd")]
 mod wscanfd;
@@ -31,10 +33,19 @@ use {defmt_rtt as _, panic_probe as _};
 
 defmt::timestamp!("{=u64:us}", Instant::now().as_micros());
 
+#[cfg(not(feature = "prof"))]
 bind_interrupts!(struct Irqs {
     USB1 => usb::InterruptHandler<peripherals::USB1>;
     CAN0_IRQ0 => can::InterruptHandler<peripherals::CAN0>;
     CAN1_IRQ0 => can::InterruptHandler<peripherals::CAN1>;
+});
+
+// With profiling: each handler timed.
+#[cfg(feature = "prof")]
+bind_interrupts!(struct Irqs {
+    USB1 => prof::IsrStart, usb::InterruptHandler<peripherals::USB1>, prof::IsrEnd<0>;
+    CAN0_IRQ0 => prof::IsrStart, can::InterruptHandler<peripherals::CAN0>, prof::IsrEnd<1>;
+    CAN1_IRQ0 => prof::IsrStart, can::InterruptHandler<peripherals::CAN1>, prof::IsrEnd<2>;
 });
 
 /// 180 MHz from the 12 MHz crystal (the USB driver needs the crystal and AHB >= 90 MHz; CAN wants 180 / 3 = 60 MHz).
@@ -70,6 +81,9 @@ async fn main(spawner: Spawner) {
         Output::new(p.PIO1_29, Level::Low),
     ];
     core::mem::forget((pwr, aux));
+
+    #[cfg(feature = "prof")]
+    prof::start(spawner);
 
     let serial = serial_number::read(p.EEPROM);
     info!("serial number: {=[u8]:a}", serial);

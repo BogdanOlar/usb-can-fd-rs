@@ -278,9 +278,9 @@ the two ports), timestamps (monotonic, close to the host clock). Then part B of 
    - with bus-error reporting on and nobody ACKing, one error frame per retransmission (~7100/s at 1 Mbit/s), as
      candleLight. Only when the user asks for `berr-reporting`; they're dropped first when the event queue is short
      of room. Left as is (user can ask for a limit).
-6. The test script; the benchmark through `gs_usb`; compare with `wscanfd`. Script written (`scripts/gs_usb_test.py`,
-   tests `roundtrip timestamps noack oneshot loopback listenonly buserror burst`, needs root); the benchmark is
-   next.
+6. The test script; the benchmark through `gs_usb`; compare with `wscanfd`. **Done 5 Dec 2026:**
+   `scripts/gs_usb_test.py` (tests `roundtrip timestamps noack oneshot loopback listenonly buserror burst`, and
+   `bench`; needs root); results in "Performance", "Through `gs_usb`".
 7. `gs-usb` becomes the default feature. **Done 5 Dec 2026** (user), ahead of steps 5 and 6.
 
 ## Rules for this repo
@@ -342,11 +342,9 @@ echoing on the ACK costs the frame's bus time in every round trip (see "Performa
 later: a larger echo window in `wscanfd` for this firmware (8 instead of 4: we pull ahead of stock from window 4 on),
 and splitting the channel task (~20 us of CPU per frame).
 
-**Milestone 6, the `gs-usb` interface, is under way:** plan agreed (see "Plan for milestone 6"), steps 1 (HAL) and 2
-(`can_chan`), 3 (`src/gs_usb/proto.rs`), 4 (`src/gs_usb/mod.rs`), 5 (error frames) and 7 (`gs-usb` the default)
-done; step 6: the test script passes 31/31 (5 Dec 2026), the benchmark through `gs_usb` is next. First burst numbers
-through `gs_usb` (frames/s, per direction): classic 7104 / 7109, FD 5882 / 5885; both ways 3555 and 2943 each: the
-same as `wscanfd` at milestone 5, with one frame per USB transfer.
+**Milestone 6, the `gs-usb` interface:** all 7 steps of the plan done (5 Dec 2026); waiting for the user's call that
+the milestone is done. `scripts/gs_usb_test.py` passes 31/31; the benchmark through `gs_usb` matches `wscanfd` at
+milestone 5 in every burst case, at the bus limit (see "Performance", "Through `gs_usb`").
 
 **HAL changes since milestone 5:** the USB 48 MHz clock is chosen by the HAL from any crystal
 (`usb::Config.clock_source`, default `Auto`); `src/main.rs` asserts at compile time that it comes from the USB PLL.
@@ -368,8 +366,9 @@ Code:
     free. The tag is opaque (the `gs_usb` echo ID; `wscanfd` uses `Some(0)` for "echo"); no tag, no echo;
   - `events`, 64 deep: `Rx`, `Echo` and `Dropped` (with the tag and the reason: ACK timeout, bus-off, failed),
     `State` (bus state with TEC/REC) and `BusError` (protocol errors per phase, only with `bus_errors`). Every
-    event has an `Instant` timestamp (microseconds), taken when the frame is read from the FIFO or the outcome
-    arrives. Received frames and bus errors leave the last 16 places free (`EVENT_RESERVE`): when that's all
+    event has a `Timestamp` (32 bits in the interface's unit: microseconds for `gs-usb`, 100 us for `wscanfd`),
+    taken when the frame is read from the FIFO or the outcome arrives. Echoes and drop reports carry `Sent`, not the
+    frame: the whole frame for `wscanfd` (its echo records hold it), only the FD flag for `gs-usb`. Received frames and bus errors leave the last 16 places free (`EVENT_RESERVE`): when that's all
     there is, they're dropped and counted as lost. Echoes and drop reports may use the reserve and wait when even
     that is full, since the host waits for them.
   - At most 4 frames are in flight (`InFlightList`, a `heapless::Deque` of slots: a resolved frame leaves an empty
@@ -563,6 +562,61 @@ loses frames or reports errors is a failure, not a number.
 | B classic both ways (each) | 3550 | 3378 | 3553 | not measured |
 | B FD both ways (each) | 2940 | 2888 | 2943 | not measured |
 
+**Through `gs_usb`** (5 Dec 2026, milestone 6 step 6): `sudo python3 scripts/gs_usb_test.py bench`, the mainline
+driver, sockets, 3 runs, medians, no frames lost, no error frames. The bursts are part B's cases (2000 frames,
+extended IDs). The window test sends part A's frames (classic, ID 0x100, 8 bytes, at 1M, can0→can1) but through the
+kernel and sockets, and the driver allows at most 10 frames in flight per channel.
+
+| Case | `gs_usb` | `wscanfd` milestone 5 (part B) |
+|---|---|---|
+| Burst classic can0→can1 / can1→can0 | 7104 / 7108 | 7088 / 7098 |
+| Burst FD can0→can1 / can1→can0 | 5882 / 5884 | 5881 / 5884 |
+| Burst classic both ways (each) | 3556 | 3553 |
+| Burst FD both ways (each) | 2943 | 2943 |
+
+- Every burst is at the bus limit (an extended 8-byte frame takes about 140 us at 1 Mbit/s), with one frame per USB
+  transfer and an echo per frame: the USB side isn't the limit.
+- Window test (part A's frames; `sudo python3 scripts/gs_usb_test.py window`), against part A (pyusb, no kernel):
+
+| Window | 1 | 2 | 4 | 8 | 10 (part A: 16) |
+|---|---|---|---|---|---|
+| `gs_usb`, frames/s | 3599 | 6655 | 7124 | 7193 | 7200 |
+| `gs_usb`, echo latency median ms | 0.27 | 0.29 | 0.55 | 1.12 | 1.39 |
+| `wscanfd` milestone 5, part A | 2953 | 5258 | 7456 | 7917 | 7998 |
+| `wscanfd` now (step 2), part A | 2986 | 5109 | 6868 | 7375 | 7339 |
+| stock 2.13, part A | 4903 | 7161 | 7379 | 7392 | 7511 |
+
+  - Windows 1 and 2 beat `wscanfd` by 20-30 % even with the kernel in the loop; stock is still ahead there (its echo
+    doesn't wait for the ACK).
+  - From window 4 on, `gs_usb` levels off at ~7200 frames/s (~139 us per frame), below the bus limit for these frames
+    (~8000) and below `wscanfd` at milestone 5. Part A has no kernel, so the columns aren't comparable one to one.
+    The cause is the firmware's CPU: see "The ~7200 ceiling" below.
+- The first window run used extended IDs (~140 us per frame on the bus): ~6925 frames/s from window 4 on.
+
+**The ~7200 ceiling** (5 Dec 2026). `scripts/gs_usb_test.py burststd`: unpaced bursts of 4000 classic 8-byte
+standard-ID frames at 1M (bus limit ~8000 frames/s). The firmware is CPU-bound: no idle time during a burst, ~137 us
+of CPU per frame at the start. Found with the `prof` feature (see "Workflow"):
+- not the host: the xHCI re-polls a NAKing bulk IN every ~3 us (counted on the board), so there's no NAK back-off
+  to avoid, and double-buffered endpoints wouldn't help;
+- interrupts are small (~12 us per frame); the tasks take the rest. PC sampling during a burst: `memcpy` ~22 % (most
+  of it in the misaligned and byte-wise paths), `embassy-sync` queue locks and critical sections ~15 %, the channel
+  task's own code ~24 %, executor and select overhead ~10 %, the HAL's USB `write` ~9 %. No single hot spot;
+- a frame (`Frame`, 76 bytes: always 64 data bytes) was copied ~14 times on its way through the queues, the
+  in-flight list and the events;
+- tried and dropped: taking ready work with `try_*` before building the channel task's `select4` (and the IN task's
+  `select`): polls went from ~2.7 to ~1.2 per frame per channel, the CPU per frame didn't change.
+
+| Change | One direction (frames/s) | Both (in all) |
+|---|---|---|
+| Before (with light profiling) | 7065 / 7062 | 7041 |
+| Echoes carry `Sent` (FD flag) instead of the frame | 7362 / 7350 | 7316 |
+| 32-bit `Timestamp` in events instead of `Instant` | 7417 / 7430 | 7356 |
+
+Those runs had the profiling compiled in (~5-10 % of the CPU by the PC samples); the build without it is to be
+measured. Next candidates: the IN task (~22 us per USB transfer, two transfers per frame); the HAL's `arm_in` runs
+the whole USB interrupt handler on every IN arm (USB.15 workaround), even with no OUT completed (HAL change: ask);
+one lock per queued event instead of two (`Chan::push`); fewer copies of received frames.
+
 **After step 2 of milestone 6** (5 Dec 2026): the window test is 7-8 % slower from window 4 on; accepted for now
 (user), measure again at step 6 through `gs_usb`, which changes the hot path anyway. From window 4 on, the window test
 is CPU-bound: every frame costs work on both channels and on USB. What was found with the cycle counter (DWT
@@ -603,12 +657,17 @@ task, and the data is copied once. Levers if it isn't enough:
 ## Workflow
 
 - **Build:** `cargo build --release` and `cargo clippy --release` must stay free of warnings, for both features
-  (`wscanfd`: add `--no-default-features --features wscanfd`, also to `cargo run`).
+  (`wscanfd`: add `--no-default-features --features wscanfd`, also to `cargo run`), with and without `prof`.
 - **Host tests** (protocol code only, no embedded dependencies):
   `rustc --edition 2024 --test src/wscanfd/proto.rs -o target/proto-test && target/proto-test` and
   `rustc --edition 2024 --test src/gs_usb/proto.rs -o target/gs-usb-proto-test && target/gs-usb-proto-test`.
 - **Board tests through `gs_usb`** (ports wired together, `gs-usb` build flashed, needs root: the user runs it):
   `sudo python3 scripts/gs_usb_test.py [test ...]`.
+- **Profiling:** feature `prof` (off by default; `src/prof.rs`, user's decision 5 Dec 2026): CPU time and polls per
+  task, idle time and time per interrupt, logged once a second while the CAN channels are busy. With
+  `PC_SAMPLING = true` in `src/prof.rs`, SysTick also samples PC, LR and R2 at ~8 kHz from the first CAN interrupt
+  and logs 1365 samples once (`pcs …` lines); map them with `addr2line -e <elf> -f -i -C`. Profiling costs ~5-10 %
+  of the CPU: compare numbers only between builds with the same features.
 - **Run:** `cargo run --release` flashes the board with probe-rs and shows the defmt log over RTT. As in the HAL,
   run it in the background with the output going to a file, and read the file afterwards.
 - **Flashing:** ask the user before the first flash of each session. The HAL's permission to flash covers only its

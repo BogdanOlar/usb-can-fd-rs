@@ -157,33 +157,82 @@ pub enum DropReason {
     Failed,
 }
 
+/// What an echo or a dropped-frame report keeps of its frame: the whole frame for `wscanfd` (its echo records carry
+/// it).
+#[cfg(feature = "wscanfd")]
+pub type Sent = Frame;
+
+/// What an echo or a dropped-frame report keeps of its frame: for `gs-usb`, only whether it was a CAN FD frame (the
+/// driver keeps its own copy and reads only the echo's header). Keeps the frame's 76 bytes out of the in-flight list
+/// and the event queue, which are copied several times per frame.
+#[cfg(not(feature = "wscanfd"))]
+#[derive(Copy, Clone)]
+pub struct Sent {
+    /// A CAN FD frame.
+    pub fd: bool,
+}
+
+#[cfg(feature = "wscanfd")]
+fn sent(frame: Frame) -> Sent {
+    frame
+}
+
+#[cfg(not(feature = "wscanfd"))]
+fn sent(frame: Frame) -> Sent {
+    Sent { fd: frame.is_fd() }
+}
+
+/// Microseconds per [`Timestamp`] unit: the unit the host interface's protocol carries.
+#[cfg(feature = "wscanfd")]
+const TIMESTAMP_UNIT_US: u64 = 100;
+#[cfg(not(feature = "wscanfd"))]
+const TIMESTAMP_UNIT_US: u64 = 1;
+
+/// A time on the `embassy-time` clock, in the host interface's unit and width: 32 bits of microseconds for `gs-usb`,
+/// of 100 us for `wscanfd`. Half the size of an `Instant`, and 4-byte aligned: smaller events, fewer bytes copied per
+/// frame.
+#[derive(Copy, Clone)]
+pub struct Timestamp(pub u32);
+
+impl Timestamp {
+    /// Now.
+    pub fn now() -> Self {
+        Self::at(Instant::now())
+    }
+
+    /// At `t`.
+    pub fn at(t: Instant) -> Self {
+        Self((t.as_micros() / TIMESTAMP_UNIT_US) as u32)
+    }
+}
+
 /// Something for the host. `ts` is when the task saw it.
 // `wscanfd` has records only for received frames and echoes; `gs-usb` reads everything.
 #[cfg_attr(not(feature = "gs-usb"), allow(dead_code))]
 pub enum Event {
     /// A frame received.
-    Rx { frame: Frame, ts: Instant },
+    Rx { frame: Frame, ts: Timestamp },
     /// A frame sent and ACKed.
-    Echo { frame: Frame, tag: u32, ts: Instant },
+    Echo { sent: Sent, tag: u32, ts: Timestamp },
     /// A frame that won't be sent.
     Dropped {
-        frame: Frame,
+        sent: Sent,
         tag: u32,
         reason: DropReason,
-        ts: Instant,
+        ts: Timestamp,
     },
     /// The bus state changed.
     State {
         state: BusState,
         counters: ErrorCounters,
-        ts: Instant,
+        ts: Timestamp,
     },
     /// Protocol errors since the last report (only with [`Config::bus_errors`]).
     BusError {
         nominal: ProtocolErrors,
         data: ProtocolErrors,
         counters: ErrorCounters,
-        ts: Instant,
+        ts: Timestamp,
     },
 }
 
@@ -434,7 +483,7 @@ fn drain(chan: &Chan) {
 /// A frame in flight.
 struct InFlight {
     marker: u8,
-    frame: Frame,
+    sent: Sent,
     tag: Option<u32>,
 }
 
@@ -458,7 +507,8 @@ impl Bus {
         props: &can::Properties<'_, T, lpc54616_hal::Async>,
         errors: can::Errors,
     ) -> bool {
-        let ts = Instant::now();
+        let now = Instant::now();
+        let ts = Timestamp::at(now);
         if errors.rx_overrun() {
             chan.count_lost();
             debug!("CAN{}: RX FIFO overrun", name);
@@ -489,7 +539,7 @@ impl Bus {
             warn!("CAN{}: event queue full, state change not reported", name);
         }
         if state == BusState::BusOff {
-            self.recover_at = Some(ts + BUS_OFF_DELAY);
+            self.recover_at = Some(now + BUS_OFF_DELAY);
             return true;
         }
         false
@@ -596,7 +646,7 @@ async fn run_bus<T: can::Instance>(
                         }
                         in_flight.push_back(InFlight {
                             marker,
-                            frame: req.frame,
+                            sent: sent(req.frame),
                             tag: req.tag,
                         });
                     }
@@ -605,10 +655,10 @@ async fn run_bus<T: can::Instance>(
                         if let Some(tag) = req.tag {
                             // Not sendable with this configuration: report it rather than leave the host waiting.
                             chan.push_reserved(Event::Dropped {
-                                frame: req.frame,
+                                sent: sent(req.frame),
                                 tag,
                                 reason: DropReason::Failed,
-                                ts: Instant::now(),
+                                ts: Timestamp::now(),
                             })
                             .await;
                         }
@@ -620,7 +670,7 @@ async fn run_bus<T: can::Instance>(
                 st.rx = st.rx.wrapping_add(1);
                 let ev = Event::Rx {
                     frame: envelope.frame,
-                    ts: Instant::now(),
+                    ts: Timestamp::now(),
                 };
                 if !chan.push(ev) {
                     chan.count_lost();
@@ -636,6 +686,7 @@ async fn run_bus<T: can::Instance>(
                 // Older frames without an outcome: with retransmission they were sent and their transmit events were
                 // lost (they go out in order); in one-shot mode they may have failed, which is reported separately.
                 let first = if config.one_shot { pos } else { 0 };
+                let now = Instant::now();
                 for p in first..=pos {
                     let Some(f) = in_flight.take(p) else { continue };
                     if p != pos {
@@ -644,9 +695,9 @@ async fn run_bus<T: can::Instance>(
                     st.tx = st.tx.wrapping_add(1);
                     if let Some(tag) = f.tag {
                         let ev = Event::Echo {
-                            frame: f.frame,
+                            sent: f.sent,
                             tag,
-                            ts: Instant::now(),
+                            ts: Timestamp::at(now),
                         };
                         // As `push_reserved`, with the wait off the common path.
                         if let Err(TrySendError::Full(ev)) = chan.events.try_send(ev) {
@@ -655,7 +706,7 @@ async fn run_bus<T: can::Instance>(
                     }
                 }
                 in_flight.trim();
-                progress = Instant::now();
+                progress = now;
                 if in_flight.is_empty() {
                     bus.cancelled = None;
                 }
@@ -670,10 +721,10 @@ async fn run_bus<T: can::Instance>(
                 debug!("CAN{}: frame dropped ({})", name, reason);
                 if let Some(tag) = f.tag {
                     chan.push_reserved(Event::Dropped {
-                        frame: f.frame,
+                        sent: f.sent,
                         tag,
                         reason,
-                        ts: Instant::now(),
+                        ts: Timestamp::now(),
                     })
                     .await;
                 }
