@@ -19,7 +19,10 @@ pub const BCD_DEVICE: u16 = {
     let major = parse(env!("CARGO_PKG_VERSION_MAJOR"));
     let minor = parse(env!("CARGO_PKG_VERSION_MINOR"));
     let patch = parse(env!("CARGO_PKG_VERSION_PATCH"));
-    assert!(major <= 99 && minor <= 9 && patch <= 9, "the version doesn't fit bcdDevice");
+    assert!(
+        major <= 99 && minor <= 9 && patch <= 9,
+        "the version doesn't fit bcdDevice"
+    );
     ((major / 10) << 12) | ((major % 10) << 8) | (minor << 4) | patch
 };
 

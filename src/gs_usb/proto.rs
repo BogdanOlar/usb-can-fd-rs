@@ -511,7 +511,12 @@ pub fn write_echo(
 ) -> usize {
     let fd_flag = if fd { frame_flag::FD } else { 0 };
     let (can_id, dlc, flags, data) = match frame {
-        Some(f) => (f.can_id, f.dlc, (f.flags & !frame_flag::FD) | fd_flag, &f.data[..f.len as usize]),
+        Some(f) => (
+            f.can_id,
+            f.dlc,
+            (f.flags & !frame_flag::FD) | fd_flag,
+            &f.data[..f.len as usize],
+        ),
         None => (0, 0, fd_flag, &[][..]),
     };
     let h = Header {
@@ -1153,7 +1158,10 @@ mod tests {
         store.insert(&parse_host_frame(&b).unwrap());
         let n = store.take(5, |f| write_echo(&mut out, 5, 0, true, f, Some(9)));
         assert_eq!(n, 80);
-        assert_eq!(driver_reads(&out[..n]), (5, 0x7FF, 9, frame_flag::FD | frame_flag::BRS, vec![], 9));
+        assert_eq!(
+            driver_reads(&out[..n]),
+            (5, 0x7FF, 9, frame_flag::FD | frame_flag::BRS, vec![], 9)
+        );
         assert_eq!(out[12..24], data[..]);
         assert_eq!(out[24..76], [0; 52]);
     }

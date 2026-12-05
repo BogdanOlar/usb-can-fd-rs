@@ -601,7 +601,13 @@ async fn run_bus<T: can::Instance>(
         let ev = select4(
             chan.ctrl.receive(),
             // Only that a frame waits: it's taken below, so it isn't moved through the select's result as well.
-            poll_fn(|cx| if room { chan.tx.poll_ready_to_receive(cx) } else { Poll::Pending }),
+            poll_fn(|cx| {
+                if room {
+                    chan.tx.poll_ready_to_receive(cx)
+                } else {
+                    Poll::Pending
+                }
+            }),
             select(can_rx.read(), outcomes.read_outcome()),
             select(props.wait_errors(), async {
                 match deadline {

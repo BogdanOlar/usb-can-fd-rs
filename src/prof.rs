@@ -32,7 +32,8 @@ pub fn start(spawner: Spawner) {
     cp.DCB.enable_trace();
     cp.DWT.enable_cycle_counter();
     if PC_SAMPLING {
-        cp.SYST.set_clock_source(cortex_m::peripheral::syst::SystClkSource::Core);
+        cp.SYST
+            .set_clock_source(cortex_m::peripheral::syst::SystClkSource::Core);
         cp.SYST.set_reload(SAMPLE_PERIOD - 1);
         cp.SYST.clear_current();
         cp.SYST.enable_interrupt();

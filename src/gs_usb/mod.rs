@@ -705,8 +705,9 @@ fn write_event(ev: &Event, ch: usize, last_state: &mut Option<BusState>, out: &m
 /// Adds the echo of channel `ch`'s frame `echo_id` to `out`, with the frame as the host sent it if it was kept.
 fn echo(out: &mut InFrames, ch: usize, echo_id: u32, fd: bool, ts: Option<u32>) {
     ECHOES[ch].lock(|s| {
-        s.borrow_mut()
-            .take(echo_id, |f| out.push(|out| proto::write_echo(out, echo_id, ch as u8, fd, f, ts)))
+        s.borrow_mut().take(echo_id, |f| {
+            out.push(|out| proto::write_echo(out, echo_id, ch as u8, fd, f, ts))
+        })
     });
 }
 
