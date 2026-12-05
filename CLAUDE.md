@@ -224,7 +224,12 @@ echoes, `noack` (error frame, then the echo), bus-off and recovery, protocol err
 the two ports), timestamps (monotonic, close to the host clock). Then part B of the benchmark through `gs_usb`.
 
 **Steps:**
-1. HAL: bit timing from prescaler and segments; one-shot.
+1. HAL: bit timing from prescaler and segments; one-shot. **Done 5 Dec 2026:** `BitTiming { prescaler, … }`,
+   limits `can::{NOMINAL_LIMITS, DATA_LIMITS, DATA_PRESCALER_MAX_TDC}` (report these in `BT_CONST`),
+   `Config.automatic_retransmission`; tested on the board (HAL `can_async` steps 5-7). `can_chan` now passes
+   InitCAN's prescaler through, so every timing within the limits works, not only bit rates that divide 60 MHz;
+   `can_selftest.py` 37/37 afterwards. Left for step 2: a one-shot frame that fails leaves the M_CAN with no TX
+   event (TXBCF set): `can_chan` must notice it (HAL: expose cancellations) instead of waiting for the ACK timeout.
 2. `can_chan`: tags, microsecond timestamps, the new events, the non-waiting control path; `wscanfd` tests still
    pass.
 3. `src/gs_usb/proto.rs`: requests, frames, error frames; host tests.
@@ -291,7 +296,11 @@ echoing on the ACK costs the frame's bus time in every round trip (see "Performa
 later: a larger echo window in `wscanfd` for this firmware (8 instead of 4: we pull ahead of stock from window 4 on),
 and splitting the channel task (~20 us of CPU per frame).
 
-**Next: milestone 6, the `gs-usb` interface.**
+**Milestone 6, the `gs-usb` interface, is under way:** plan agreed (see "Plan for milestone 6"), step 1 (HAL) done;
+next, step 2 (`can_chan`).
+
+**HAL changes since milestone 5:** the USB 48 MHz clock is chosen by the HAL from any crystal
+(`usb::Config.clock_source`, default `Auto`); `src/main.rs` asserts at compile time that it comes from the USB PLL.
 
 **Milestone 2 is written and tested with the Python library and the kernel driver (4 Dec 2026).**
 `can_selftest.py`: all 37 pass (5 Dec 2026, after GetPara (0x800E) was added for its `para` test; user's decision).
@@ -555,9 +564,6 @@ frame is taken from the FIFO (simple, but adds the interrupt latency as jitter).
   Probably only what's cheap to add on both sides.
 - **Module layout.** One module per host interface (`wscanfd/`, with `proto.rs` for the pure protocol code),
   `can_chan.rs` (one task per CAN channel, shared by both interfaces), `serial_number.rs`.
-- **Bit rates that don't divide 60 MHz exactly** are refused (InitCAN logs it, the channel doesn't start): the
-  HAL's `BitTiming` takes a bit rate, and `mcan` derives the prescaler from it. A HAL constructor that takes the
-  prescaler (writing NBTP/DBTP itself) would accept every timing the host can send. Standard rates are fine.
 - **The command task sends replies itself** (it waits for the host to read each one before reading 0x01 again).
   That's fine for commands. Once Transmit frames share 0x01 (milestone 2), a reply the host doesn't read would
   stall TX too: decide then whether replies go through their own task.

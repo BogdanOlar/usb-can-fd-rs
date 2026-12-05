@@ -231,7 +231,7 @@ pub async fn run<T: can::Instance>(
         let exit = match (st.started, st.config) {
             (true, Some(config)) => match hal_config(&config) {
                 None => {
-                    warn!("CAN{}: no exact bit rate for {}, not starting", name, config);
+                    warn!("CAN{}: bit timing out of range: {}, not starting", name, config);
                     st.started = false;
                     continue;
                 }
@@ -459,7 +459,7 @@ async fn run_bus<T: can::Instance>(
     }
 }
 
-/// The HAL configuration for `c`, if every bit rate divides the CAN clock exactly.
+/// The HAL configuration for `c`, if its timing values fit the HAL's types (the HAL checks the M_CAN's limits).
 fn hal_config(c: &Config) -> Option<can::Config> {
     let nominal = bit_timing(&c.nominal)?;
     let mut hal = can::Config::new(CAN_CLOCK_HZ, nominal);
@@ -488,13 +488,9 @@ fn hal_config(c: &Config) -> Option<can::Config> {
 }
 
 fn bit_timing(t: &Timing) -> Option<BitTiming> {
-    let div = t.brp as u32 * (1 + t.tseg1 as u32 + t.tseg2 as u32);
-    if !CAN_CLOCK_HZ.is_multiple_of(div) {
-        return None;
-    }
     let byte = |v: u16| u8::try_from(v).ok();
     Some(BitTiming::new(
-        CAN_CLOCK_HZ / div,
+        t.brp,
         byte(t.tseg1)?,
         byte(t.tseg2)?,
         byte(t.sjw)?,

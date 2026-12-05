@@ -40,6 +40,11 @@ bind_interrupts!(struct Irqs {
 /// 180 MHz from the 12 MHz crystal (the USB driver needs the crystal and AHB >= 90 MHz; CAN wants 180 / 3 = 60 MHz).
 const CLOCKS: ClockConfig = ClockConfig::pll(PllSource::ClkIn(ClkIn::Crystal(12_000_000)), 180_000_000);
 const _: () = core::assert!(CLOCKS.validate().is_ok());
+// USB1's 48 MHz comes from the USB PLL (12 MHz crystal); `Driver::new` would panic otherwise.
+const _: () = core::assert!(matches!(
+    usb::check_clocks(&CLOCKS, usb::ClockSelect::Auto),
+    Ok(usb::ClockSource::UsbPll)
+));
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
