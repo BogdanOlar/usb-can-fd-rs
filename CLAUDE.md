@@ -55,6 +55,7 @@ In order of priority:
 | `src/version.rs`, `build.rs` | The version (from Cargo.toml) and `git describe` of the build. |
 | `src/prof.rs` | Profiling (feature `prof`). |
 | `tools/scripts/gs_usb_test.py` | Board tests and the benchmark through Linux's `gs_usb` (needs root). |
+| `tools/flasher/` | `usb-can-fd-rs-flasher`, a host tool (nusb): installs, updates, backs up or restores the firmware through the boot ROM's drive mode, from any state (stock included). Its own crate, built for the host. |
 | `tools/scripts/dfu-update.sh` | Builds and writes a firmware over USB with `dfu-util`. |
 | `tools/udev/70-usb-can-fd-rs.rules` | User access to the adapter and to the boot ROM's DFU mode. |
 

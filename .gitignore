@@ -2,3 +2,4 @@
 **/*.rs.bk
 .claude/settings.local.json
 CLAUDE.local.md
+/tools/flasher/target
