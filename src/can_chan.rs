@@ -24,7 +24,9 @@
 //! bus errors are only queued while more is free. Received frames that don't fit are counted as lost.
 
 use core::cell::Cell;
+use core::future::poll_fn;
 use core::sync::atomic::{AtomicU32, Ordering};
+use core::task::Poll;
 
 use defmt::{debug, info, warn};
 use embassy_futures::select::{Either, Either4, select, select4};
@@ -592,13 +594,8 @@ async fn run_bus<T: can::Instance>(
         };
         let ev = select4(
             chan.ctrl.receive(),
-            async {
-                if room {
-                    chan.tx.receive().await
-                } else {
-                    core::future::pending().await
-                }
-            },
+            // Only that a frame waits: it's taken below, so it isn't moved through the select's result as well.
+            poll_fn(|cx| if room { chan.tx.poll_ready_to_receive(cx) } else { Poll::Pending }),
             select(can_rx.read(), outcomes.read_outcome()),
             select(props.wait_errors(), async {
                 match deadline {
@@ -635,7 +632,11 @@ async fn run_bus<T: can::Instance>(
             }
             Either4::First(c) => return c,
 
-            Either4::Second(req) => {
+            Either4::Second(()) => {
+                // Only this task takes frames from its queue.
+                let Ok(req) = chan.tx.try_receive() else {
+                    continue;
+                };
                 let marker = next_marker;
                 next_marker = next_marker.wrapping_add(1);
                 // There is room in the M_CAN's queue (16 elements, at most MAX_IN_FLIGHT used): no wait.

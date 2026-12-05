@@ -8,6 +8,7 @@ usage: sudo python3 scripts/gs_usb_test.py [--if0 can0 --if1 can1] [test ...]
 tests: roundtrip timestamps noack oneshot loopback listenonly buserror burst   (default: all of these)
        bench: the benchmark (bursts and the echo window test, 3 runs each, medians; a few minutes)
        window: the window test alone; burststd: bursts of standard-ID frames (the window test's frames)
+       burstboth: one burst of 8000 standard-ID frames each way at once (for profiling)
 """
 import argparse
 import errno
@@ -508,11 +509,11 @@ def t_burst():
             burst(label, srcs, drate, n)
 
 
-def t_burststd(count=4000):
+def t_burststd(count=4000, directions=DIRECTIONS):
     """Unpaced bursts of part A's frames (classic, standard ID 0x100 + sender, 8 bytes: frame number, 4 zero bytes):
     about 125 us each on the bus, so 8000 frames/s is the limit."""
     print(f"\n== unpaced bursts of {count} classic frames with standard IDs, 1M")
-    for srcs in DIRECTIONS:
+    for srcs in directions:
         setup(1_000_000)
         mons = [Monitor(i) for i in IF]
         txs = [sock(i) for i in IF]
@@ -627,7 +628,8 @@ def t_window():
 
 TESTS = {"roundtrip": t_roundtrip, "timestamps": t_timestamps, "noack": t_noack, "oneshot": t_oneshot,
          "loopback": t_loopback, "listenonly": t_listenonly, "buserror": t_buserror, "burst": t_burst,
-         "bench": t_bench, "window": t_window, "burststd": t_burststd}
+         "bench": t_bench, "window": t_window, "burststd": t_burststd,
+         "burstboth": lambda: t_burststd(8000, ((0, 1),))}
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -646,7 +648,7 @@ if __name__ == "__main__":
         if drv != "gs_usb":
             sys.exit(f"{ifn} is driven by {drv}, not gs_usb")
     try:
-        for n in args.tests or [t for t in TESTS if t not in ("bench", "window", "burststd")]:
+        for n in args.tests or [t for t in TESTS if t not in ("bench", "window", "burststd", "burstboth")]:
             TESTS[n]()
     finally:
         for ifn in IF:

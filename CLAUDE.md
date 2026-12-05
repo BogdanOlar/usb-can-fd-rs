@@ -580,17 +580,20 @@ kernel and sockets, and the driver allows at most 10 frames in flight per channe
 
 | Window | 1 | 2 | 4 | 8 | 10 (part A: 16) |
 |---|---|---|---|---|---|
-| `gs_usb`, frames/s | 3599 | 6655 | 7124 | 7193 | 7200 |
-| `gs_usb`, echo latency median ms | 0.27 | 0.29 | 0.55 | 1.12 | 1.39 |
+| `gs_usb`, frames/s | **3489** | **6843** | **7505** | **7965** | **8006** |
+| `gs_usb`, echo latency median ms | 0.27 | 0.28 | 0.53 | 0.99 | 1.24 |
+| `gs_usb` before the ceiling work, frames/s | 3599 | 6655 | 7124 | 7193 | 7200 |
 | `wscanfd` milestone 5, part A | 2953 | 5258 | 7456 | 7917 | 7998 |
 | `wscanfd` now (step 2), part A | 2986 | 5109 | 6868 | 7375 | 7339 |
 | stock 2.13, part A | 4903 | 7161 | 7379 | 7392 | 7511 |
 
-  - Windows 1 and 2 beat `wscanfd` by 20-30 % even with the kernel in the loop; stock is still ahead there (its echo
-    doesn't wait for the ACK).
-  - From window 4 on, `gs_usb` levels off at ~7200 frames/s (~139 us per frame), below the bus limit for these frames
-    (~8000) and below `wscanfd` at milestone 5. Part A has no kernel, so the columns aren't comparable one to one.
-    The cause is the firmware's CPU: see "The ~7200 ceiling" below.
+  - Windows 1 and 2 beat `wscanfd` by 15-30 % even with the kernel in the loop; stock is still ahead there (its echo
+    doesn't wait for the ACK), at window 2 only by 4 %.
+  - From window 4 on, ahead of stock and of `wscanfd` at milestone 5; windows 8 and 10 at the bus limit (~8000).
+    Part A has no kernel, so the columns aren't comparable one to one.
+  - Before the ceiling work (first row below the medians) it levelled off at ~7200 frames/s: the firmware's CPU, see
+    "The ~7200 ceiling" below. Measured again after it (5 Dec 2026): `gs_usb_test.py` 31/31, `bench` 39/39, bursts
+    unchanged (7104 / 7108, 5882 / 5885, both ways 3555 / 2943: all at the bus limit for extended IDs).
 - The first window run used extended IDs (~140 us per frame on the bus): ~6925 frames/s from window 4 on.
 
 **The ~7200 ceiling** (5 Dec 2026). `scripts/gs_usb_test.py burststd`: unpaced bursts of 4000 classic 8-byte
@@ -611,12 +614,17 @@ of CPU per frame at the start. Found with the `prof` feature (see "Workflow"):
 | Before (with light profiling) | 7065 / 7062 | 7041 |
 | Echoes carry `Sent` (FD flag) instead of the frame | 7362 / 7350 | 7316 |
 | 32-bit `Timestamp` in events instead of `Instant` | 7417 / 7430 | 7356 |
-| The same, without profiling | **8046 / 8016** | 7668 |
+| The same, without profiling | 8046 / 8016 | 7668 |
+| Queued frames and events taken after the wait, not through the select's result | **8046 / 8111** | **8082** |
 
-The first three rows had the profiling compiled in, which cost ~8 %. Without it, one direction is at the bus limit;
-both directions at once (7668 in all) are ~4 % below it: the next thing to look at. Next candidates: the IN task (~22 us per USB transfer, two transfers per frame); the HAL's `arm_in` runs
+The first three rows had the profiling compiled in, which cost ~8 %. With both directions at once, PC sampling
+(`burstboth`) still showed ~25 % in `memcpy`/`memclr`; the IN task's `select` over the two event queues moved each
+80-byte event three times, the channel task's `select4` each frame to send likewise. Both now wait with
+`poll_ready_to_receive` and then `try_receive` (only these tasks take from those queues): every standard-ID burst is
+at the bus limit. Candidates if more is needed (window 1 and 2 are latency, not CPU): the IN task (~22 us per USB transfer, two transfers per frame); the HAL's `arm_in` runs
 the whole USB interrupt handler on every IN arm (USB.15 workaround), even with no OUT completed (HAL change: ask);
-one lock per queued event instead of two (`Chan::push`); fewer copies of received frames.
+one lock per queued event instead of two (`Chan::push`); fewer copies of received frames (a HAL wait-until-readable
+for the RX FIFO, so the envelope isn't moved through the `select4` result either: HAL change, ask).
 
 **After step 2 of milestone 6** (5 Dec 2026): the window test is 7-8 % slower from window 4 on; accepted for now
 (user), measure again at step 6 through `gs_usb`, which changes the hot path anyway. From window 4 on, the window test

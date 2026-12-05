@@ -9,11 +9,12 @@
 
 pub mod proto;
 
+use core::future::poll_fn;
 use core::sync::atomic::{AtomicBool, Ordering};
+use core::task::Poll;
 
 use defmt::{debug, info, warn};
 use embassy_executor::Spawner;
-use embassy_futures::select::{Either, select};
 use embassy_usb::control::{InResponse, OutResponse, Recipient, Request, RequestType};
 use embassy_usb::driver::{Direction, Endpoint as _, EndpointAddress, EndpointIn as _, EndpointOut as _};
 use embassy_usb::{Builder, Handler, UsbDevice};
@@ -455,9 +456,21 @@ async fn in_task(mut ep: EpIn) -> ! {
         ep.wait_enabled().await;
         'transfers: loop {
             let other = 1 - first;
-            let (ch, ev) = match select(CHANNELS[first].events.receive(), CHANNELS[other].events.receive()).await {
-                Either::First(ev) => (first, ev),
-                Either::Second(ev) => (other, ev),
+            // Wait for a channel with events, then take one: the event (80 bytes) is moved once, not through the
+            // select's result as well.
+            let ch = poll_fn(|cx| {
+                if CHANNELS[first].events.poll_ready_to_receive(cx).is_ready() {
+                    Poll::Ready(first)
+                } else if CHANNELS[other].events.poll_ready_to_receive(cx).is_ready() {
+                    Poll::Ready(other)
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
+            // Only this task takes events (and the channel task when it drains the queue on a reset).
+            let Ok(ev) = CHANNELS[ch].events.try_receive() else {
+                continue;
             };
             first = 1 - ch;
             if STARTED[ch].swap(false, Ordering::Relaxed) {
