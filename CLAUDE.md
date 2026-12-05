@@ -64,13 +64,12 @@ One per build, chosen by a crate feature; `build` fails with a message on zero o
 | Receive timestamps | **Yes:** 32-bit microseconds (`HW_TIMESTAMP`), extended to 64 bits by the driver. |
 
 - **No host-triggered restart:** the driver has no `do_set_mode`, so `ip link … restart` and `restart-ms` don't
-  work. Bus-off recovery is the firmware's policy (recover, then send `CAN_ERR_RESTARTED`). Decide and document it.
-- **Dropped frames until upstream changes:** send an error frame naming the cause (`CAN_ERR_ACK`, `CAN_ERR_BUSOFF`,
-  …) just before the frame's echo. Applications that read error frames get the reason, but the frame still counts as
-  sent: document that it isn't exact.
-- **The fix: an upstream patch to `gs_usb`** (milestone 7). A new feature bit with which the device marks an echo
-  as failed, with a reason; the driver then frees the frame and counts `tx_errors`/`tx_aborted`, as other SocketCAN
-  drivers do.
+  work. Bus-off recovery is the firmware's policy (recover, then send `CAN_ERR_RESTARTED`): see the plan below.
+- **Dropped frames:** send an error frame naming the cause (`CAN_ERR_ACK`, `CAN_ERR_BUSOFF`, …) just before the
+  frame's echo. Applications that read error frames get the reason, but the driver counts the frame as sent (and
+  hands it back to the sending socket as if it had been): a permanent limit of this interface, to document.
+- **We plan only with what exists** (user, 5 Dec 2026): mainline `gs_usb` as it is, no upstream patches, no
+  extensions from other firmwares that the driver doesn't know. Only this firmware and our own `wscanfd` change.
 - **Throughput limits from the host driver:** one frame per USB transfer each way (no packing, unlike `wscanfd`),
   about 32 000 transfers/s for both channels at the bus limit with echoes; at most 10 frames in flight per channel,
   about 1.2 ms of bus time for classic 8-byte frames at 1 Mbit/s, enough to keep the bus busy. Short FD frames at
@@ -89,6 +88,151 @@ So: **report bit 9, and keep the HAL's workaround on.** The flag keeps the worka
 flag, and control transfers with such lengths (e.g. the 20-byte bit timing request). Check on the board that
 `usb::usb15_stats` stays at zero holds during frame traffic. The firmware must accept both frame sizes (with and
 without the extra byte).
+
+### Plan for milestone 6 (5 Dec 2026, decisions taken)
+
+From mainline `gs_usb.c` and two device-side implementations, all read 5 Dec 2026: candleLight_fw
+(`~/Workspace/Repos/candleLight_fw`, 3e0a95d; STM32, including the FDCAN, an M_CAN) and CANnectivity
+(`~/Workspace/Repos/cannectivity`, 06855d9; Zephyr). The user accepted the proposals below (5 Dec 2026).
+
+**What the references do:**
+
+| Topic | candleLight_fw | CANnectivity |
+|---|---|---|
+| Echo | as soon as the frame is in the controller's TX buffer, before any ACK | on the driver's TX-done callback (after the ACK), **also on failure** (only logged) |
+| Dropped frames | never known | not reported ("no way to report a dropped frame") |
+| Echo data | the frame as sent | zeros: the host keeps its own copy and reads only the header (and timestamp) |
+| Timestamps | free-running 32-bit 1 MHz timer, read in software when the frame is handled | the same (counter or uptime); optionally latched at USB SOF for the `TIMESTAMP` request |
+| State changes | error frame `CRTL` + `CNT`; TX or RX warning/passive by whichever counter is higher; `CRTL_ACTIVE` on return | `CRTL` + `CNT`, both TX and RX bits set; `RESTARTED` on the first error-active after bus-off |
+| Bus errors | `PROT` + `BUSERROR` + `CNT`, LEC and DLEC both mapped into one frame; held back while received frames are pending, so they land after the last good frame | not supported |
+| Bus-off | report `BUSOFF`, **wait 100 ms**, abort pending TX, restart, report `RESTARTED` | the Zephyr driver's recovery |
+| Loopback | `LOOP_BACK` = external loopback; `LOOP_BACK` + `LISTEN_ONLY` = internal loopback; `LISTEN_ONLY` = bus monitoring | as the driver offers |
+| One-shot | reported for the FDCAN: auto-retransmission off for the controller | if the driver can |
+| M_CAN limits (`BT_CONST`) | nominal TSEG1 1..256, TSEG2 1..128, SJW 128, BRP 1..512; data TSEG1 1..32, TSEG2 1..16, SJW 16, BRP 1..32 | from the driver |
+| Frame lengths from the host | at least the frame's size; extra bytes ignored | the same |
+
+- candleLight also has feature bits **beyond mainline**: filters (16), TDC configuration (17) and a **host-triggered
+  bus-off recovery** (18, request 32, added July 2026 by the `gs_usb` maintainer). With that bit, the firmware waits
+  for the host instead of restarting by itself. Mainline `gs_usb` knows none of these, and bits 14..16 mean
+  something else in another fork (Elmue's): we report no feature bit above 13 and implement none of these requests.
+- The driver also turns timestamps on whenever the device reports them (so every IN transfer is 24 or 80 bytes),
+  keeps `IDENTIFY` only with `sw_version` > 1, and treats a device with the strings "LinkLayer Labs" / "CANtact Pro"
+  and `sw_version` <= 2 as a CANtact Pro (other request numbers): our strings must differ.
+- Neither reference reports the LPC546xx quirk bit (STM32 has no USB.15).
+
+**The protocol as the driver uses it.** Little endian throughout.
+- **USB:** one interface (number 0, vendor class), and the driver takes its first bulk IN and first bulk OUT
+  endpoint. **Both channels share them**: every frame carries its channel number.
+- **Control requests** (vendor, to the interface; `wValue` = channel where it applies):
+  - at probe: `HOST_FORMAT` (byte order word, accept it), `DEVICE_CONFIG` (channel count - 1, sw and hw version),
+    then per channel `BT_CONST` (feature bits, CAN clock, timing limits) and `BT_CONST_EXT` (data phase limits);
+  - at `ip link set up`: `BITTIMING`, `DATA_BITTIMING` (FD only), then `MODE` = start with flags (listen-only,
+    loopback, one-shot, hardware timestamps, FD, bus-error reporting);
+  - at `ip link set down`: `MODE` = reset;
+  - anytime: `GET_STATE` (state, REC, TEC: `ip -details -statistics`), `TIMESTAMP` (the device's 32-bit
+    microsecond clock, read every 30 min to track wraps).
+  - Bit timing comes as `prop_seg`, `phase_seg1`, `phase_seg2`, `sjw`, `brp` in quanta of the clock we report in
+    `BT_CONST`. The kernel computes them for any bit rate, within the limits we report.
+- **Frames:** a 12-byte header (`echo_id`, `can_id` with Linux's EFF/RTR/ERR flags, DLC, channel, flags: overflow,
+  FD, BRS, ESI, reserved), then 8 or 64 data bytes, then the 32-bit microsecond timestamp if hardware timestamps
+  are on. From the host: 20 or 76 bytes, 21 or 77 with the LPC546xx quirk byte; `echo_id` 0..9 (at most **10
+  frames in flight per channel**). To the host: `echo_id` = `0xFFFFFFFF` for a received frame, the frame's
+  `echo_id` for its echo. **One frame per transfer each way:** the driver's IN buffers are 80 bytes, so no
+  packing (unlike `wscanfd`). With timestamps on, every IN transfer has the full size (24 or 80 bytes): the driver
+  reads the timestamp at a fixed offset, echoes included.
+- **Error frames** are received frames with `CAN_ERR_FLAG` in `can_id`, classic, 8 data bytes as in
+  `linux/can/error.h`. The driver reads the state from them (`CAN_ERR_CRTL` warning/passive, `CAN_ERR_BUSOFF`,
+  `CAN_ERR_RESTARTED`). The overflow flag on any frame becomes an RX-overflow error frame in the driver.
+
+**Features to report** (`BT_CONST.feature`): listen-only, hardware timestamps, FD, LPC546xx quirk (bit 9),
+`BT_CONST_EXT`, bus-error reporting, `GET_STATE`. Clock: 60 MHz (as now). Limits, in time quanta, from Bosch's
+M_CAN user manual (v3.3.1, same NBTP/DBTP layout as this chip's 3.2.1; checked 5 Dec 2026):
+
+| | BRP | TSEG1 | TSEG2 | SJW |
+|---|---|---|---|---|
+| Nominal (NBTP) | 1..512 | **2**..256 | **2**..128 | 1..128 |
+| Data (DBTP) | 1..32 (1..2 with TDC) | 1..32 | **2**..16 | 1..16 |
+
+- TSEG1 = `prop_seg` + `phase_seg1`, as both references compute it. Each field holds the value minus one, and
+  Bosch forbids 0 in NTSEG1, NTSEG2 and DTSEG2: hence the minimums of 2.
+- candleLight reports 1 for all three of those minimums: off by one. The kernel picks such short segments only for
+  bit times of very few quanta, but we report the correct values.
+- NXP's UM10912 (Rev. 2.4) contradicts itself on the data phase: its DBTP table gives DTSEG1 and DTSEG2 as 0..15,
+  while the same section says the field is 5 bits wide and the bit time reaches 49 quanta (that needs DTSEG1 up
+  to 31). It also allows 0 in every field. Follow Bosch.
+- The `mcan` crate (0.7.0) agrees with Bosch except the data TSEG2, which it allows from 1. The HAL's new
+  constructor that takes the prescaler and segments must check against the table above.
+- The DBRP limit with TDC fits the HAL's rule (TDC on only for a data prescaler of 1 or 2).
+- **One-shot** (no retransmission): reported (decided 5 Dec 2026). The M_CAN can do it only per controller
+  (CCCR.DAR), which is exactly what `gs_usb`'s per-channel mode asks for, and what candleLight does. Needs a HAL
+  option.
+- **Loopback:** reported (decided 5 Dec 2026), as candleLight: `loopback on` = external loopback (frames also go
+  out on the bus), with `listen-only on` too = internal loopback (nothing on the bus).
+- Not reported: triple sampling (the M_CAN has none), identify (the LEDs aren't understood yet, milestone 7),
+  termination (manual switches on this board), user ID, packet padding.
+
+**What carries over from `can_chan`, and what changes there** (shared with `wscanfd`, which must keep working):
+- carries over: one task per channel, rebuilt on configure; TX queue with USB backpressure; echo on the TX event;
+  the ACK timeout; at most 4 frames in the M_CAN.
+- a frame to send carries an opaque tag (the `echo_id`, or `wscanfd`'s echo flag) that comes back with its echo;
+- timestamps in microseconds (`wscanfd` divides by 100);
+- new events for the host interface: state changes with TEC/REC, protocol errors (when asked for), lost received
+  frames, frames dropped with the reason;
+- the control path must not wait: `embassy-usb`'s control request handler is synchronous. Requests go to the channel
+  task through a queue, and `GET_STATE` reads a snapshot the channel task keeps up to date.
+- one task for the shared IN endpoint (both channels' events, one frame per transfer), one for the OUT endpoint.
+
+**HAL work first:**
+- a bit timing given as prescaler and segments (the open question below; now required, since the kernel picks
+  timings for any bit rate);
+- one-shot (CCCR.DAR);
+- the data phase limits and TDC as the M_CAN allows them.
+
+**Goal 2 through `gs_usb`** (decisions below: user, 5 Dec 2026):
+- ACKed: the echo, on the TX event (as now).
+- **Dropped frames** (ACK timeout): an error frame `CAN_ERR_TX_TIMEOUT | CAN_ERR_ACK` (plus
+  `CAN_ERR_CNT` with TEC/REC), then the frame's echo, so its slot is freed. The driver counts the frame as sent
+  (`tx_packets`) and the sending socket sees it as sent: documented as a limit of `gs_usb`. Frames dropped by
+  `MODE` = reset need nothing: the driver frees its slots itself.
+  Neither reference reports dropped frames at all: this is ahead of both.
+- **Bus-off policy.** The driver can't restart a channel, so the firmware must. As candleLight: report `CAN_ERR_BUSOFF`, wait 100 ms (a broken bus isn't hammered), drop the frames in flight (each
+  reported as above), recover (the M_CAN then waits 129 x 11 recessive bits by itself), report `CAN_ERR_RESTARTED`.
+  This is the only recovery there will be: `ip link … restart` and `restart-ms` stay unavailable, and the host can't
+  change the delay. Document it. The delay lives in `can_chan`, so `wscanfd` gets it too (today it recovers at
+  once).
+- State changes: error frames with `CAN_ERR_CRTL` and `CAN_ERR_CNT` (TEC, REC); TX or RX warning/passive by
+  whichever counter crossed the threshold (as candleLight), `CAN_ERR_CRTL_ACTIVE` on the way back.
+- Protocol errors, with bus-error reporting on: `CAN_ERR_PROT | CAN_ERR_BUSERROR` with type and location, `CAN_ERR_ACK`,
+  `CAN_ERR_PROT_TX` when sending. The HAL reports each kind once per read, which also limits error-frame storms.
+  Nominal vs data phase: no field for it (known gap, see the table above); both go into one frame, as candleLight.
+  Send them after the received frames already waiting, so the order matches the bus.
+- Lost received frames: the overflow flag on the next frame (M_CAN FIFO overrun or our event queue full).
+- **Timestamp source:** the 1 MHz time-driver clock (`embassy-time` ticks are microseconds
+  already), read when the frame is taken from the FIFO: simple, jitter of the task latency (tens of us). Both
+  references do the same. Later, if needed: M_CAN hardware timestamps (HAL work), and latching the clock at USB SOF
+  for the `TIMESTAMP` request (as CANnectivity can).
+- Echoes carry no data the driver reads: send the header and the timestamp at the full length, data bytes zeroed
+  (no copy needed).
+
+**USB device details:** VID:PID 1d50:606f. Strings (decided 5 Dec 2026): our own manufacturer and product strings
+(not Waveshare's, candleLight's or "LinkLayer Labs" / "CANtact Pro"), and the EEPROM serial number as the serial
+string, so udev can tell two adapters apart. Channel 0 is the case's CAN1, channel 1 CAN2 (as in `wscanfd`).
+
+**Testing:** SocketCAN tools (`candump`, `cansend`, `cangen`) by hand first, then a test script in this repo
+(Python, raw CAN sockets, needs root for `ip link`, like `crosswire_test.py`): frames both ways, classic and FD,
+echoes, `noack` (error frame, then the echo), bus-off and recovery, protocol errors (e.g. different bit rates on
+the two ports), timestamps (monotonic, close to the host clock). Then part B of the benchmark through `gs_usb`.
+
+**Steps:**
+1. HAL: bit timing from prescaler and segments; one-shot.
+2. `can_chan`: tags, microsecond timestamps, the new events, the non-waiting control path; `wscanfd` tests still
+   pass.
+3. `src/gs_usb/proto.rs`: requests, frames, error frames; host tests.
+4. `src/gs_usb/mod.rs`: the USB device, control requests, IN and OUT tasks; `gs_usb` binds, `cansend`/`candump`
+   work.
+5. Error frames, bus-error reporting, the bus-off policy, dropped-frame reports.
+6. The test script; the benchmark through `gs_usb`; compare with `wscanfd`.
+7. `gs-usb` becomes the default feature.
 
 ## Rules for this repo
 
@@ -111,6 +255,7 @@ without the extra byte).
 | Goals (user, 4 Dec 2026) | Throughput first, error reporting second, Linux host compatibility third. |
 | Host interfaces (user, 4 Dec 2026) | `gs_usb` is the target, `wscanfd` the milestone on the way; one per build, by crate feature. |
 | `gs-usb` USB ID (user, 4 Dec 2026) | 1d50:606f (candleLight's). |
+| Other software (user, 5 Dec 2026) | Plan without changes to anything but this firmware and our `wscanfd`: no upstream `gs_usb` patch (the former milestone 7 is dropped), no protocol extensions the mainline driver doesn't know. |
 | `wscanfd` driver (user, 5 Dec 2026) | The user's fork (branch `Waveshare-USB-CAN-FD-B`), not upstream `harvie256/main`: only the fork has echo mode (a frame counts as sent on its echo, i.e. when ACKed). Upstream counts a frame as sent when USB takes it. |
 
 ## Where things are
@@ -210,8 +355,7 @@ Size (4 Dec, `opt-level = "s"`): 50 KB of flash, 40 KB of RAM.
 6. **`gs-usb` interface (the target):** both channels, CAN FD, echo, error frames, bus-error reporting, state,
    timestamps (goal 2), and at least the throughput reached with `wscanfd`. Then `gs-usb` becomes the default
    feature.
-7. **Upstream `gs_usb` patch:** a feature bit for failed echoes, with a reason (see "What `gs_usb` covers").
-8. The LEDs.
+7. The LEDs.
 
 Later, if the repo goes public: a way to update the firmware without a J-Link, e.g. our own USB DFU mode.
 
