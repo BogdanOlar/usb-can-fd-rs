@@ -65,8 +65,9 @@ One per build, chosen by a crate feature; `build` fails with a message on zero o
 
 - **No host-triggered restart:** the driver has no `do_set_mode`, so `ip link … restart` and `restart-ms` don't
   work. Bus-off recovery is the firmware's policy (recover, then send `CAN_ERR_RESTARTED`): see the plan below.
-- **Dropped frames:** send an error frame naming the cause (`CAN_ERR_ACK`, `CAN_ERR_BUSOFF`, …) just before the
-  frame's echo. Applications that read error frames get the reason, but the driver counts the frame as sent (and
+- **Dropped frames:** send an error frame naming the cause (`CAN_ERR_TX_TIMEOUT`, with `CAN_ERR_ACK` for an ACK
+  timeout) just before the frame's echo. Not `CAN_ERR_BUSOFF`: the driver counts every frame with it as another
+  bus-off, so bus-off is reported once and the drops follow it (see "Bus-off policy" below). Applications that read error frames get the reason, but the driver counts the frame as sent (and
   hands it back to the sending socket as if it had been): a permanent limit of this interface, to document.
 - **We plan only with what exists** (user, 5 Dec 2026): mainline `gs_usb` as it is, no upstream patches, no
   extensions from other firmwares that the driver doesn't know. Only this firmware and our own `wscanfd` change.
@@ -197,6 +198,12 @@ M_CAN user manual (v3.3.1, same NBTP/DBTP layout as this chip's 3.2.1; checked 5
   Neither reference reports dropped frames at all: this is ahead of both.
 - **Bus-off policy.** The driver can't restart a channel, so the firmware must. As candleLight: report `CAN_ERR_BUSOFF`, wait 100 ms (a broken bus isn't hammered), drop the frames in flight (each
   reported as above), recover (the M_CAN then waits 129 x 11 recessive bits by itself), report `CAN_ERR_RESTARTED`.
+  **What the host sees** (decided 5 Dec 2026, user): one error frame `CAN_ERR_BUSOFF` (+ `CNT`); then for each frame
+  in flight an error frame `CAN_ERR_TX_TIMEOUT` (+ `CNT`, **without** `BUSOFF`) and its echo; then, 100 ms later,
+  `CAN_ERR_RESTARTED`. `gs_update_state` counts every error frame with `BUSOFF` as a new bus-off, so the flag on each
+  drop would inflate `ip -details -statistics`; an error frame can't name its frame anyway (no `echo_id`), so the
+  host connects drops to the bus-off by order. `can_chan` cancels the frames at once on bus-off (only the recovery
+  waits), so the drops come right after the `BUSOFF` frame, not 100 ms later as in candleLight.
   This is the only recovery there will be: `ip link … restart` and `restart-ms` stay unavailable, and the host can't
   change the delay. Document it. The delay lives in `can_chan`, so `wscanfd` gets it too (today it recovers at
   once).
@@ -242,7 +249,16 @@ the two ports), timestamps (monotonic, close to the host clock). Then part B of 
      bus-off delay, the `State` and `BusError` events. Cover them in step 6.
    - Throughput: burst at the baseline; window 4..16 about 7-8 % below it (accepted by the user; see
      "Performance").
-3. `src/gs_usb/proto.rs`: requests, frames, error frames; host tests.
+3. `src/gs_usb/proto.rs`: requests, frames, error frames; host tests. **Done 5 Dec 2026** (17 host tests, checked
+   against mainline `gs_usb.c` as of 5 Dec 2026). Found while writing it:
+   - an echo must carry the FD flag of its frame: the driver reads the timestamp at offset 20 or 76 by that flag;
+   - in CAN FD mode the host sends every frame at the FD size (76/77 bytes), classic ones included;
+   - `HOST_FORMAT` and `DEVICE_CONFIG` come with `wValue` = 1; replies must have the exact size
+     (`usb_control_msg_recv` refuses short ones); `GET_STATE` puts REC before TEC;
+   - the driver counts every `CAN_ERR_BUSOFF` as a new bus-off, so a frame dropped because of bus-off gets
+     `TX_TIMEOUT` (+ `CNT`) only; an ACK timeout gets `TX_TIMEOUT | ACK`; a failed one-shot frame `TX_TIMEOUT`;
+   - state changes name the counter that reached the state (TX, RX or both), as Linux's `can_change_state`;
+     protocol errors: ACK, bit 0 and bit 1 set `PROT_TX`; location CRC sequence, else ACK slot.
 4. `src/gs_usb/mod.rs`: the USB device, control requests, IN and OUT tasks; `gs_usb` binds, `cansend`/`candump`
    work.
 5. Error frames, bus-error reporting, the bus-off policy, dropped-frame reports.
@@ -308,7 +324,7 @@ later: a larger echo window in `wscanfd` for this firmware (8 instead of 4: we p
 and splitting the channel task (~20 us of CPU per frame).
 
 **Milestone 6, the `gs-usb` interface, is under way:** plan agreed (see "Plan for milestone 6"), steps 1 (HAL) and 2
-(`can_chan`) done; next, step 3 (`src/gs_usb/proto.rs`).
+(`can_chan`) and 3 (`src/gs_usb/proto.rs`) done; next, step 4 (`src/gs_usb/mod.rs`).
 
 **HAL changes since milestone 5:** the USB 48 MHz clock is chosen by the HAL from any crystal
 (`usb::Config.clock_source`, default `Auto`); `src/main.rs` asserts at compile time that it comes from the USB PLL.
@@ -345,6 +361,9 @@ Code:
     retransmission off) map to the HAL's configuration.
 - `src/wscanfd/proto.rs`: framing, checksum, payload parsers (InitCAN, StartCAN, Transmit, ResetCAN, ClearBuffer,
   GetStatus, GetPara, filter), the records, the replies. No hardware access; 15 host tests (see "Workflow").
+- `src/gs_usb/proto.rs` (not built into the firmware until step 4): the `gs_usb` control requests and their
+  replies, frames both ways, error frames (state changes, bus errors, restart, dropped frames). No hardware access;
+  17 host tests that read and write frames as the driver does.
 - `src/wscanfd/mod.rs`: the USB device; the command task (reads 0x01, handles each packet; Transmit goes to the
   channel's `tx` queue, the rest to `control()`, replies on 0x81); one records task per channel (0x82/0x83: packs as
   many whole records as fit in 511 bytes per transfer; the endpoint is armed only when there are records). Records
@@ -556,7 +575,8 @@ task, and the data is copied once. Levers if it isn't enough:
 
 - **Build:** `cargo build --release` and `cargo clippy --release` must stay free of warnings.
 - **Host tests** (protocol code only, no embedded dependencies):
-  `rustc --edition 2024 --test src/wscanfd/proto.rs -o target/proto-test && target/proto-test`.
+  `rustc --edition 2024 --test src/wscanfd/proto.rs -o target/proto-test && target/proto-test` and
+  `rustc --edition 2024 --test src/gs_usb/proto.rs -o target/gs-usb-proto-test && target/gs-usb-proto-test`.
 - **Run:** `cargo run --release` flashes the board with probe-rs and shows the defmt log over RTT. As in the HAL,
   run it in the background with the output going to a file, and read the file afterwards.
 - **Flashing:** ask the user before the first flash of each session. The HAL's permission to flash covers only its
