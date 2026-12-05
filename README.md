@@ -6,7 +6,8 @@ an NXP LPC54616 (Cortex-M4F). Written in Rust with [Embassy](https://embassy.dev
 
 > **Not official software.** This is an independent project, not made, endorsed or supported by Waveshare.
 > "Waveshare" is a trademark of its owner, used here only to name the hardware this firmware runs on. Installing it
-> replaces the adapter's original firmware: see [Installing](#installing) before you start.
+> replaces the adapter's original firmware; the flasher saves it first, so it can be put back (see
+> [Installing](#installing)).
 
 With this firmware the adapter is a **`gs_usb` device**, the protocol of the candleLight adapters:
 
@@ -64,43 +65,105 @@ These come from the `gs_usb` protocol and the Linux driver, which this firmware 
 
 ## Installing
 
-**Before anything else, back up the original firmware** if you may want it back: read the whole flash (512 KB from
-address 0) with your debug probe's tools. This project can't give you the original firmware.
+No debug probe and no driver needed. The LPC54616's boot ROM can show the adapter's flash as a USB drive (labelled
+`CRP DISABLD`, holding one file, `firmware.bin`); writing an image into that file programs the flash. The
+**flasher**, a small command-line tool for Linux, Windows and macOS, gets the adapter into that mode, from the
+original firmware or any build of this one, backs up a firmware that isn't this one, writes the image and checks it.
 
-The first installation needs an SWD debug probe (tested with a SEGGER J-Link and
-[probe-rs](https://probe.rs)). After that, the firmware updates itself over USB.
+From the [releases](../../releases), download the flasher for your system and one firmware image:
 
-The firmware never writes the chip's EEPROM, where the adapter's serial number is kept; the serial number shows up
-as the USB serial string, so udev can tell two adapters apart.
+| Image | For |
+|---|---|
+| `usb-can-fd-rs-<version>-gs-usb.bin` | Linux's `gs_usb` driver, python-can, and everything else: **the default** |
+| `usb-can-fd-rs-<version>-gs-usb-cangaroo-compat.bin` | cangaroo on Windows (see [cangaroo](#cangaroo)) |
+| `usb-can-fd-rs-<version>-wscanfd.bin` | the out-of-tree Linux driver `wscanfd` (see [Builds](#builds)) |
 
-### Building and flashing with a probe
+`SHA256SUMS` has their checksums. The firmware never writes the chip's EEPROM, where the adapter's serial number is
+kept: it stays, and shows up as the USB serial string, so udev can tell two adapters apart.
 
-You need Rust with the `thumbv7em-none-eabihf` target and probe-rs. Cargo fetches the HAL,
+### With the flasher
+
+Plug in one adapter (only one), then:
+
+```sh
+usb-can-fd-rs-flasher install usb-can-fd-rs-1.0.0-gs-usb.bin
+```
+
+It says what it finds and does, and asks you to unplug the adapter and plug it in again at the end, which starts
+the new firmware. On the way:
+
+- **The original firmware is saved first**, as `firmware-backup-<serial number>.bin` in the current directory. Keep
+  that file: it's the only way back to the original firmware (`restore`, below). This project can't give you the
+  original firmware.
+- The original firmware takes about 5 s to show the drive, and **sometimes hangs on the way** instead (the adapter
+  disappears from USB, nothing has been written). The flasher then asks you to unplug and plug in the adapter, and
+  tries again.
+
+On **Linux**, the flasher needs access to the adapter: install the udev rule once (or run the flasher as root), then
+replug the adapter. It mounts and unmounts the drive through udisks, as desktops do.
+
+```sh
+sudo cp tools/udev/70-usb-can-fd-rs.rules /etc/udev/rules.d/ && sudo udevadm control --reload
+```
+
+On **Windows** and **macOS** the flasher hasn't been tested yet, and on Windows the original firmware may lack a
+driver the flasher can use (the drive itself needs none). If it can't get the adapter into the drive mode, use
+`--drive` with a drive you brought up another way, or install by hand (below) once the drive is there.
+
+Other commands: `status` (what's plugged in), `backup <file>` (save the firmware), `restore <file>`, `drive` (only
+bring up the drive), `--help`.
+
+### Updating
+
+The same command with the newer image, or another build: `usb-can-fd-rs-flasher install <image>`. Any build replaces
+any other; nothing is backed up then.
+
+### Back to the original firmware
+
+```sh
+usb-can-fd-rs-flasher restore firmware-backup-<serial number>.bin
+```
+
+It also takes a copy of the drive's `firmware.bin` (528 384 bytes: the flash and 4 KB of zeros).
+
+### By hand
+
+Once the adapter shows the drive (`usb-can-fd-rs-flasher drive`), any file manager can do the rest; tested with
+Windows Explorer and KDE's Dolphin:
+
+1. Copy `firmware.bin` from the drive somewhere safe: it's the firmware now on the adapter.
+2. Delete `firmware.bin` from the drive, then copy the new image onto the drive. **Don't unplug the adapter between
+   these two steps:** deleting the file erases the whole flash, and an adapter with an empty flash no longer
+   appears on USB at all; only a debug probe brings it back. If the copy fails, copy again.
+3. Eject the drive, unplug the adapter and plug it in again.
+
+### Building from source
+
+You need Rust with the `thumbv7em-none-eabihf` target. Cargo fetches the HAL,
 [`lpc54616-hal`](https://crates.io/crates/lpc54616-hal), from crates.io.
 
 ```sh
 rustup target add thumbv7em-none-eabihf
-cargo run --release
+rustup component add llvm-tools
+tools/scripts/build-images.sh                  # the three images, into target/images/
+cd tools/flasher && cargo build --release      # the flasher, into tools/flasher/target/<host>/release/
 ```
 
-`cargo run` flashes the adapter with probe-rs and shows the firmware's log.
+With an SWD debug probe and [probe-rs](https://probe.rs), `cargo run --release` flashes the adapter and shows the
+firmware's log.
 
-### Updating over USB
-
-Once this firmware runs, it can be updated without a probe: it offers a USB DFU interface, which hands the adapter
-over to the LPC54616 boot ROM's own DFU mode (USB ID `1fc9:001e`); `dfu-util` writes the new image and the ROM
-starts it.
+For development, an adapter running this firmware also has a USB DFU interface, which hands it over to the boot
+ROM's DFU mode (USB ID `1fc9:001e`), where `dfu-util` writes a new image and the ROM starts it at once, no replug
+needed:
 
 ```sh
-sudo cp tools/udev/70-usb-can-fd-rs.rules /etc/udev/rules.d/ && sudo udevadm control --reload   # then replug
 tools/scripts/dfu-update.sh                     # builds and writes the default build
 tools/scripts/dfu-update.sh --features gs-usb-cangaroo-compat   # any cargo build options
 ```
 
-It needs `dfu-util`, `lsusb` and `cargo-binutils` (`rust-objcopy`). The udev rule gives the logged-in user access to
-the adapter (and to the boot ROM's DFU mode), so no root is needed. `dfu-util -l` shows the running version, e.g.
-`usb-can-fd-rs DFU 1.0.0 (abda5df)`. The ending "unable to read DFU status after completion" is harmless: the
-adapter had already started the new firmware.
+It needs `dfu-util`, `lsusb`, `cargo-binutils` (`rust-objcopy`) and the udev rule above. `dfu-util -l` shows the
+running version, e.g. `usb-can-fd-rs DFU 1.0.0 (abda5df)`. The ending "unable to read DFU status after completion"
+is harmless: the adapter had already started the new firmware.
 
 ## Using it on Linux
 
@@ -188,7 +251,7 @@ lists no bit rates for this adapter. The feature `gs-usb-cangaroo-compat` runs t
 (about 11 % less CPU time), for an 80 MHz CAN clock that cangaroo knows:
 
 ```sh
-tools/scripts/dfu-update.sh --features gs-usb-cangaroo-compat
+usb-can-fd-rs-flasher install usb-can-fd-rs-1.0.0-gs-usb-cangaroo-compat.bin
 ```
 
 That build also leaves out the `GET_STATE` request: cangaroo 0.7.2 polls it while closing the device and crashes
