@@ -31,6 +31,15 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// The stock firmware sometimes hangs on the way into the ROM: how often to have the user replug and try again.
 const STOCK_ATTEMPTS: u32 = 3;
 
+/// Windows lists a USB device for programs only once it has a driver, and has none for the stock firmware.
+pub const NOT_FOUND_HINT: &str = if cfg!(windows) {
+    "\nWith the original firmware, Windows needs a driver for the adapter first (without one, Device Manager shows \
+     an unknown device, code 28): Waveshare's, from their software package, or WinUSB, assigned with Zadig (see the \
+     README)."
+} else {
+    ""
+};
+
 /// What's on USB.
 pub enum State {
     /// This firmware, with the number of its DFU interface.
@@ -174,7 +183,7 @@ pub fn enter_drive() -> Result<Option<String>> {
     let mut serial = None;
     for attempt in 1..=STOCK_ATTEMPTS {
         let Some(state) = find()? else {
-            bail!("no adapter found on USB (looked for 1d50:606f, 04d8:0053, 1fc9:001c and 1fc9:001e)");
+            bail!("no adapter found on USB (looked for 1d50:606f, 04d8:0053, 1fc9:001c and 1fc9:001e){NOT_FOUND_HINT}");
         };
         println!("Found {}.", describe(&state));
         match state {

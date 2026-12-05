@@ -106,10 +106,12 @@ replug the adapter. It mounts and unmounts the drive through udisks, as desktops
 sudo cp tools/udev/70-usb-can-fd-rs.rules /etc/udev/rules.d/ && sudo udevadm control --reload
 ```
 
-On **Windows** (tested on Windows 10) nothing needs installing for this firmware or for the drive. To talk to the
-**original** firmware, the flasher uses the driver from Waveshare's own software package; tested with it installed.
-Without it the flasher most likely can't open the adapter (not tested): install that software first. On **macOS**
-the flasher hasn't been tested yet. If the flasher can't get the adapter into the drive mode, use `--drive` with a
+On **Windows** (tested on Windows 10) nothing needs installing for this firmware or for the drive. The **original**
+firmware, though, needs a driver before the flasher can see it: without one, Device Manager shows an "Unknown device"
+(code 28) and the flasher says "no adapter found". Either install Waveshare's software package, or assign Windows'
+own WinUSB driver with [Zadig](https://zadig.akeo.ie): *Options → List All Devices*, pick the device with USB ID
+`04D8` `0053` (listed as "Unknown Device"), choose *WinUSB*, *Install Driver*. Both tested. On **macOS** the flasher
+hasn't been tested yet. If the flasher can't get the adapter into the drive mode, use `--drive` with a
 drive you brought up another way, or install by hand once the drive is there.
 
 Other commands: `status` (what's plugged in), `backup <file>` (save the firmware), `restore <file>`, `drive` (only

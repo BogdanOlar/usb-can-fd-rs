@@ -54,7 +54,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Status => {
             match adapter::find()? {
                 Some(s) => println!("{}", adapter::describe(&s)),
-                None => println!("no adapter found"),
+                None => println!("no adapter found{}", adapter::NOT_FOUND_HINT),
             }
             Ok(())
         }
