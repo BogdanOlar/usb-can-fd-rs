@@ -75,8 +75,8 @@ as the USB serial string, so udev can tell two adapters apart.
 
 ### Building and flashing with a probe
 
-You need Rust with the `thumbv7em-none-eabihf` target and probe-rs. The HAL is a path dependency: clone
-[`lpc54616-hal`](https://github.com/BogdanOlar/lpc54616-hal) next to this repository.
+You need Rust with the `thumbv7em-none-eabihf` target and probe-rs. Cargo fetches the HAL,
+[`lpc54616-hal`](https://crates.io/crates/lpc54616-hal), from crates.io.
 
 ```sh
 rustup target add thumbv7em-none-eabihf

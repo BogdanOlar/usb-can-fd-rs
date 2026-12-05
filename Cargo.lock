@@ -568,6 +568,8 @@ dependencies = [
 [[package]]
 name = "lpc54616-hal"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c5c198a4673de154a6f29dfd39fa262253da1d2da779293c288235dc23463fc5"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",

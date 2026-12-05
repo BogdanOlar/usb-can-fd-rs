@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 # The board's chip (LPC54616J512BD100) is the HAL's default chip feature. `memory-x`: the HAL's memory.x (boot header
 # at 0x0, flash from 0x200, SRAM0 + SRAM1 96 KB) until this firmware needs its own (SRAMX, SRAM2/3).
-lpc54616-hal = { path = "../lpc54616-hal", features = ["defmt", "embassy", "time-driver-ctimer4", "memory-x"] }
+lpc54616-hal = { version = "0.1.0", features = ["defmt", "embassy", "time-driver-ctimer4", "memory-x"] }
 cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
 cortex-m-rt = "0.7.5"
 defmt = "1.0"

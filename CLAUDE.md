@@ -342,7 +342,7 @@ the two ports), timestamps (monotonic, close to the host clock). Then part B of 
 
 | Topic | Decision |
 |---|---|
-| Location (user, 4 Dec 2026) | Own repo next to the HAL; the HAL is a path dependency. |
+| Location (user, 4 Dec 2026) | Own repo next to the HAL. The HAL comes from crates.io (0.1.0, user, 5 Dec 2026; was a path dependency): a HAL change reaches this firmware only once published, or through a temporary `[patch.crates-io]` to `../lpc54616-hal` while testing it. |
 | Licence (user, 4 Dec 2026) | MIT OR Apache-2.0, as the HAL and PAC. |
 | Goals (user, 4 Dec 2026) | Throughput first, error reporting second, Linux host compatibility third. |
 | Windows (user, 5 Dec 2026) | Fourth goal: `gs_usb` host software on Windows/macOS (python-can, candle_api). |
