@@ -5,7 +5,9 @@ Both CAN ports of one adapter wired together (can0 = CAN1, can1 = CAN2), nothing
 (ip link). Standard library only.
 
 usage: sudo python3 scripts/gs_usb_test.py [--if0 can0 --if1 can1] [test ...]
-tests: roundtrip timestamps noack oneshot loopback listenonly buserror burst   (default: all)
+tests: roundtrip timestamps noack oneshot loopback listenonly buserror burst   (default: all of these)
+       bench: the benchmark (bursts and the echo window test, 3 runs each, medians; a few minutes)
+       window: the window test alone; burststd: bursts of standard-ID frames (the window test's frames)
 """
 import argparse
 import errno
@@ -475,6 +477,7 @@ def burst(label, srcs, drate, n, count=2000):
     settle(mons)
     t1 = max([e[1] for m in mons for e in m.of("rx")] or [time.time()])
     t1 = time.monotonic() - (time.time() - t1)
+    rates = []
     for src in srcs:
         dst = 1 - src
         got = [e[2].id & 0xFFFF for e in mons[dst].of("rx") if (e[2].id & 0x1FFFFFFF) >> 16 == src]
@@ -486,21 +489,145 @@ def burst(label, srcs, drate, n, count=2000):
         check(f"burst {label} can{src}->can{dst}{' (both)' if len(srcs) == 2 else ''}", ok,
               f"{count / (t1 - t0):.0f} fr/s, delivered {len(got)}/{count} in order {got == sorted(got)}, "
               f"echoes {len(ech)}, stats {d}, error frames {len(errs)}")
+        rates.append(count / (t1 - t0))
     for m in mons:
         m.close()
     for s in txs:
         s.close()
+    return rates
+
+
+BURSTS = [("classic 8B 1M", None, 8), ("FD 64B BRS 1M/5M", 5_000_000, 64)]
+DIRECTIONS = ((0,), (1,), (0, 1))
 
 
 def t_burst():
     print("\n== unpaced bursts of 2000 frames")
-    for srcs in ((0,), (1,), (0, 1)):
-        burst("classic 8B 1M", srcs, None, 8)
-        burst("FD 64B BRS 1M/5M", srcs, 5_000_000, 64)
+    for srcs in DIRECTIONS:
+        for label, drate, n in BURSTS:
+            burst(label, srcs, drate, n)
+
+
+def t_burststd(count=4000):
+    """Unpaced bursts of part A's frames (classic, standard ID 0x100 + sender, 8 bytes: frame number, 4 zero bytes):
+    about 125 us each on the bus, so 8000 frames/s is the limit."""
+    print(f"\n== unpaced bursts of {count} classic frames with standard IDs, 1M")
+    for srcs in DIRECTIONS:
+        setup(1_000_000)
+        mons = [Monitor(i) for i in IF]
+        txs = [sock(i) for i in IF]
+
+        def tx(src):
+            for k in range(count):
+                send(txs[src], pack(0x100 + src, k.to_bytes(4, "little") + bytes(4)))
+        t0 = time.monotonic()
+        ths = [threading.Thread(target=tx, args=(s,)) for s in srcs]
+        for t in ths:
+            t.start()
+        for t in ths:
+            t.join()
+        settle(mons)
+        t1 = max([e[1] for m in mons for e in m.of("rx")] or [time.time()])
+        t1 = time.monotonic() - (time.time() - t1)
+        total = 0
+        for src in srcs:
+            got = [int.from_bytes(e[2].data[:4], "little") for e in mons[1 - src].of("rx") if e[2].id == 0x100 + src]
+            ech = mons[src].of("echo")
+            total += len(got)
+            check(f"burst std-ID can{src}->can{1 - src}{' (both)' if len(srcs) == 2 else ''}",
+                  got == list(range(count)) and len(ech) == count,
+                  f"{count / (t1 - t0):.0f} fr/s, delivered {len(got)}/{count}, echoes {len(ech)}")
+        print(f"  in all: {total / (t1 - t0):.0f} frames/s")
+        for m in mons:
+            m.close()
+        for s in txs:
+            s.close()
+
+
+def window(w, count=2000):
+    """Classic 8 bytes at 1M, can0 -> can1, at most `w` frames waiting for their echo. Returns frames/s and the
+    median echo latency (s), or None if frames went missing. The frames are part A's (`can_selftest.py window`):
+    ID 0x100, the frame number (4 bytes, little endian), 4 zero bytes."""
+    setup(1_000_000)
+    mon = Monitor(IF[1])
+    tx = sock(IF[0])
+    tx.setsockopt(socket.SOL_CAN_RAW, socket.CAN_RAW_RECV_OWN_MSGS, 1)
+    tx.settimeout(2.0)
+    sent_at = {}
+    lat = []
+    outstanding = 0
+    k = 0
+    t0 = time.monotonic()
+    while len(lat) < count:
+        while outstanding < w and k < count:
+            sent_at[k] = time.monotonic()
+            send(tx, pack(0x100, k.to_bytes(4, "little") + bytes(4)))
+            outstanding += 1
+            k += 1
+        try:
+            buf, _, flags, _ = tx.recvmsg(72)
+        except socket.timeout:
+            break
+        if flags & socket.MSG_CONFIRM:  # our own frame, sent: its echo
+            lat.append(time.monotonic() - sent_at[int.from_bytes(Frame(buf).data[:4], "little")])
+            outstanding -= 1
+    t1 = time.monotonic()
+    settle([mon])
+    got = len(mon.of("rx"))
+    mon.close()
+    tx.close()
+    if len(lat) != count or got != count:
+        print(f"  window {w}: {len(lat)} echoes, {got} received of {count}")
+        return None
+    lat.sort()
+    return count / (t1 - t0), lat[count // 2]
+
+
+def median(xs):
+    xs = sorted(xs)
+    return xs[len(xs) // 2]
+
+
+RUNS = 3
+
+
+def t_bench():
+    """The benchmark: bursts and the window test, 3 runs each, medians. A run that loses frames fails."""
+    print(f"\n== benchmark: {RUNS} runs, medians")
+    burst_rates = {}
+    for r in range(RUNS):
+        for srcs in DIRECTIONS:
+            for label, drate, n in BURSTS:
+                for src, rate in zip(srcs, burst(label, srcs, drate, n)):
+                    burst_rates.setdefault((label, srcs, src), []).append(rate)
+    print("\n  bursts, frames/s (median of runs):")
+    for (label, srcs, src), rates in burst_rates.items():
+        both = " (both)" if len(srcs) == 2 else ""
+        print(f"    {label:18} can{src}->can{1 - src}{both:7} {median(rates):6.0f}   runs {[round(x) for x in rates]}")
+    t_window()
+
+
+def t_window():
+    """The window part of the benchmark alone."""
+    runs = RUNS
+    print(f"\n== window test: {runs} runs, medians")
+    win = {}
+    for r in range(runs):
+        for w in (1, 2, 4, 8, 10):
+            res = window(w)
+            check(f"window {w}, run {r + 1}", res is not None,
+                  f"{res[0]:.0f} fr/s, echo latency median {res[1] * 1e3:.2f} ms" if res else "")
+            if res:
+                win.setdefault(w, []).append(res)
+    print("  window, classic 8B 1M can0->can1 (median of runs):")
+    for w, res in win.items():
+        print(f"    window {w:2}: {median([x[0] for x in res]):6.0f} fr/s, echo latency "
+              f"{median([x[1] for x in res]) * 1e3:.2f} ms")
 
 
 TESTS = {"roundtrip": t_roundtrip, "timestamps": t_timestamps, "noack": t_noack, "oneshot": t_oneshot,
-         "loopback": t_loopback, "listenonly": t_listenonly, "buserror": t_buserror, "burst": t_burst}
+         "loopback": t_loopback, "listenonly": t_listenonly, "buserror": t_buserror, "burst": t_burst,
+         "bench": t_bench, "window": t_window, "burststd": t_burststd}
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -519,7 +646,7 @@ if __name__ == "__main__":
         if drv != "gs_usb":
             sys.exit(f"{ifn} is driven by {drv}, not gs_usb")
     try:
-        for n in args.tests or list(TESTS):
+        for n in args.tests or [t for t in TESTS if t not in ("bench", "window", "burststd")]:
             TESTS[n]()
     finally:
         for ifn in IF:
