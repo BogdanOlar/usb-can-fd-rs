@@ -18,8 +18,8 @@ use static_cell::StaticCell;
 
 use crate::rom_isp;
 
-/// The interface's name.
-const NAME: &str = "usb-can-fd-rs DFU";
+/// The interface's name, with the running firmware's version and commit (`dfu-util -l`, `lsusb -v`).
+const NAME: &str = concat!("usb-can-fd-rs DFU ", crate::version_string!());
 /// This interface's own device interface GUID, for Windows (WinUSB): `dfu-util` finds it through libusb.
 const DEVICE_INTERFACE_GUID: &str = "{a4e80653-1528-415d-985a-f7c47ed5a660}";
 

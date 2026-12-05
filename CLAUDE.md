@@ -351,6 +351,7 @@ the two ports), timestamps (monotonic, close to the host clock). Then part B of 
 | Other software (user, 5 Dec 2026) | Plan without changes to anything but this firmware and our `wscanfd`: no upstream `gs_usb` patch (the former milestone 7 is dropped), no protocol extensions the mainline driver doesn't know. |
 | Speed (user, 5 Dec 2026) | No hot code in SRAMX until the firmware is done (evaluated then); speed comes from the code. The 7-8 % window-test slowdown of milestone 6 step 2 is accepted for now. |
 | Name (user, 5 Dec 2026) | No "Waveshare" in the names this project chooses (it may be a trademark, and this is an independent project): USB strings say "usb-can-fd-rs". The project itself (repo, crate) is to be renamed too, later. Naming the board it runs on, as a fact, stays. |
+| Version (user, 5 Dec 2026) | One source: `version` in Cargo.toml, from 1.0.0 on. The `gs-usb` device reports it as USB bcdDevice as it is (1.2.3 = 0x0123, "1.23"; so major <= 99, minor and patch <= 9, checked at compile time); the DFU interface's name and the start log carry the version and `git describe` ("usb-can-fd-rs DFU 1.0.0 (075467a)"). Unchanged: `gs_usb`'s `DEVICE_CONFIG` sw_version (2: Linux reads features from it), `wscanfd`'s firmware version 0x0300 and bcdDevice 1.00. No DFU file suffix (`dfu-util` would compare it with the ROM's IDs, not ours). |
 | `wscanfd` driver (user, 5 Dec 2026) | The user's fork (branch `Waveshare-USB-CAN-FD-B`), not upstream `harvie256/main`: only the fork has echo mode (a frame counts as sent on its echo, i.e. when ACKed). Upstream counts a frame as sent when USB takes it. |
 
 ## Where things are
@@ -401,6 +402,8 @@ an unACKed frame); `wscanfd` counts those frames as `tx_errors` after its 3 s ec
 Code:
 - `src/main.rs`: 180 MHz (`CORE_HZ`; 160 MHz with `gs-usb-cangaroo-compat`), the PWR LED, the serial number, one
   task per CAN channel, then the host interface.
+- `src/version.rs` and `build.rs`: the version (Cargo.toml), `git describe --always --dirty` of the build, and
+  the bcdDevice made from them (see "Decisions", Version).
 - `src/serial_number.rs`: reads it with the HAL's read-only `eeprom` driver (page 2, each word's bytes reversed).
 - `src/can_chan.rs` (shared by both host interfaces): one task per channel. It owns its `Can` and builds it on
   start, drops it to stop or reconfigure. It talks to the interface through `CHANNELS[i]`:

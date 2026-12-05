@@ -100,8 +100,9 @@ pub fn start(spawner: Spawner, driver: UsbDriver, serial: [u8; serial_number::LE
     config.device_sub_class = 0;
     config.device_protocol = 0;
     config.composite_with_iads = false;
-    // 1.01 since the DFU interface: Windows keys its cached driver setup on it, and the layout changed.
-    config.device_release = 0x0101;
+    // The firmware's version (`lsusb`, `dfu-util -l`). Windows keys its cached driver setup on it: a new version is
+    // set up afresh.
+    config.device_release = crate::version::BCD_DEVICE;
     // Our own strings: the driver treats "LinkLayer Labs" / "CANtact Pro" as another device.
     config.manufacturer = Some("usb-can-fd-rs");
     config.product = Some("usb-can-fd-rs gs_usb");

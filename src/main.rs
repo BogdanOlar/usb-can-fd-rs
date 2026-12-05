@@ -24,6 +24,7 @@ mod prof;
 #[cfg(feature = "gs-usb")]
 mod rom_isp;
 mod serial_number;
+mod version;
 #[cfg(feature = "wscanfd")]
 mod wscanfd;
 
@@ -76,9 +77,9 @@ async fn main(spawner: Spawner) {
     config.clocks = CLOCKS;
     let p = lpc54616_hal::init(config);
     #[cfg(feature = "wscanfd")]
-    info!("waveshare-usb-can-fd-rs: wscanfd interface");
+    info!("usb-can-fd-rs {} ({}): wscanfd interface", version::VERSION, version::GIT);
     #[cfg(feature = "gs-usb")]
-    info!("waveshare-usb-can-fd-rs: gs_usb interface");
+    info!("usb-can-fd-rs {} ({}): gs_usb interface", version::VERSION, version::GIT);
 
     // PWR red: PIO1_12 high with the other LED-matrix lines low (see CLAUDE.md, "LEDs"). Kept for the program's life.
     let pwr = Output::new(p.PIO1_12, Level::High);
