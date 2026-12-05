@@ -106,9 +106,11 @@ replug the adapter. It mounts and unmounts the drive through udisks, as desktops
 sudo cp tools/udev/70-usb-can-fd-rs.rules /etc/udev/rules.d/ && sudo udevadm control --reload
 ```
 
-On **Windows** and **macOS** the flasher hasn't been tested yet, and on Windows the original firmware may lack a
-driver the flasher can use (the drive itself needs none). If it can't get the adapter into the drive mode, use
-`--drive` with a drive you brought up another way, or install by hand (below) once the drive is there.
+On **Windows** (tested on Windows 10) nothing needs installing for this firmware or for the drive. To talk to the
+**original** firmware, the flasher uses the driver from Waveshare's own software package; tested with it installed.
+Without it the flasher most likely can't open the adapter (not tested): install that software first. On **macOS**
+the flasher hasn't been tested yet. If the flasher can't get the adapter into the drive mode, use `--drive` with a
+drive you brought up another way, or install by hand once the drive is there.
 
 Other commands: `status` (what's plugged in), `backup <file>` (save the firmware), `restore <file>`, `drive` (only
 bring up the drive), `--help`.
