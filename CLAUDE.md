@@ -1,4 +1,4 @@
-# waveshare-usb-can-fd-rs: context for working on this repo
+# usb-can-fd-rs: context for working on this repo
 
 Firmware for the **Waveshare USB-CAN-FD-B**, a dual-channel isolated USB to CAN FD adapter built around an NXP
 **LPC54616J512BD100** (Cortex-M4F, LQFP100). Written in Rust with Embassy, on our own HAL. The host side is Linux:
@@ -350,7 +350,7 @@ the two ports), timestamps (monotonic, close to the host clock). Then part B of 
 | `gs-usb` USB ID (user, 4 Dec 2026) | 1d50:606f (candleLight's). |
 | Other software (user, 5 Dec 2026) | Plan without changes to anything but this firmware and our `wscanfd`: no upstream `gs_usb` patch (the former milestone 7 is dropped), no protocol extensions the mainline driver doesn't know. |
 | Speed (user, 5 Dec 2026) | No hot code in SRAMX until the firmware is done (evaluated then); speed comes from the code. The 7-8 % window-test slowdown of milestone 6 step 2 is accepted for now. |
-| Name (user, 5 Dec 2026) | No "Waveshare" in the names this project chooses (it may be a trademark, and this is an independent project): USB strings say "usb-can-fd-rs". The project itself (repo, crate) is to be renamed too, later. Naming the board it runs on, as a fact, stays. |
+| Name (user, 5 Dec 2026) | No "Waveshare" in the names this project chooses (it may be a trademark, and this is an independent project): USB strings say "usb-can-fd-rs". The crate is `usb-can-fd-rs` (renamed 5 Dec 2026, user); the repo directory still has the old name. The crate docs (`src/main.rs`) say "not made or endorsed by Waveshare"; the Cargo.toml description just names the board. Naming the board it runs on, as a fact, stays. |
 | Version (user, 5 Dec 2026) | One source: `version` in Cargo.toml, from 1.0.0 on. The `gs-usb` device reports it as USB bcdDevice as it is (1.2.3 = 0x0123, "1.23"; so major <= 99, minor and patch <= 9, checked at compile time); the DFU interface's name and the start log carry the version and `git describe` ("usb-can-fd-rs DFU 1.0.0 (075467a)"). Unchanged: `gs_usb`'s `DEVICE_CONFIG` sw_version (2: Linux reads features from it), `wscanfd`'s firmware version 0x0300 and bcdDevice 1.00. No DFU file suffix (`dfu-util` would compare it with the ROM's IDs, not ours). |
 | `wscanfd` driver (user, 5 Dec 2026) | The user's fork (branch `Waveshare-USB-CAN-FD-B`), not upstream `harvie256/main`: only the fork has echo mode (a frame counts as sent on its echo, i.e. when ACKed). Upstream counts a frame as sent when USB takes it. |
 

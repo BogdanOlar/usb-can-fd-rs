@@ -1,4 +1,5 @@
-//! Firmware for the Waveshare USB-CAN-FD-B (LPC54616J512BD100). The host interface is chosen at build time: the
+//! Firmware for the Waveshare USB-CAN-FD-B (LPC54616J512BD100), not made or endorsed by
+//! Waveshare. The host interface is chosen at build time: the
 //! `gs-usb` feature (default; `gs-usb-cangaroo-compat` is `gs-usb` made to work with cangaroo) or `wscanfd`.
 //!
 //! 180 MHz from the 12 MHz crystal (160 MHz with `gs-usb-cangaroo-compat`), PWR LED on, the serial number from the
@@ -75,9 +76,17 @@ async fn main(spawner: Spawner) {
     config.clocks = CLOCKS;
     let p = lpc54616_hal::init(config);
     #[cfg(feature = "wscanfd")]
-    info!("usb-can-fd-rs {} ({}): wscanfd interface", version::VERSION, version::GIT);
+    info!(
+        "usb-can-fd-rs {} ({}): wscanfd interface",
+        version::VERSION,
+        version::GIT
+    );
     #[cfg(feature = "gs-usb")]
-    info!("usb-can-fd-rs {} ({}): gs_usb interface", version::VERSION, version::GIT);
+    info!(
+        "usb-can-fd-rs {} ({}): gs_usb interface",
+        version::VERSION,
+        version::GIT
+    );
 
     // PWR red: PIO1_12 high with the other LED-matrix lines low (see CLAUDE.md, "LEDs"). Kept for the program's life.
     let pwr = Output::new(p.PIO1_12, Level::High);

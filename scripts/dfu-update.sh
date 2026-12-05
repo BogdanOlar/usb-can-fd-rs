@@ -11,7 +11,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 cargo build --release "$@"
-rust-objcopy -O binary target/thumbv7em-none-eabihf/release/waveshare-usb-can-fd-rs target/firmware.bin
+rust-objcopy -O binary target/thumbv7em-none-eabihf/release/usb-can-fd-rs target/firmware.bin
 
 rom=1fc9:001e
 found=""

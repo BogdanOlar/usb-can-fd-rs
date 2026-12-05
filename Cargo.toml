@@ -1,9 +1,9 @@
 [package]
-name = "waveshare-usb-can-fd-rs"
+name = "usb-can-fd-rs"
 # Also the USB bcdDevice (`src/version.rs`): major up to 99, minor and patch up to 9.
 version = "1.0.0"
 edition = "2024"
-description = "Rust/Embassy firmware for the Waveshare USB-CAN-FD-B (LPC54616): faster, with better error reporting"
+description = "Rust/Embassy firmware for the Waveshare USB-CAN-FD-B adapter (LPC54616)"
 license = "MIT OR Apache-2.0"
 publish = false
 
