@@ -1,5 +1,5 @@
 //! Firmware for the Waveshare USB-CAN-FD-B (LPC54616J512BD100). The host interface is chosen at build time: the
-//! `wscanfd` feature (default) or `gs-usb`.
+//! `gs-usb` feature (default) or `wscanfd`.
 //!
 //! 180 MHz from the 12 MHz crystal, PWR LED on, the serial number from the EEPROM, one task per CAN channel
 //! (`can_chan`), and the host interface. See `CLAUDE.md` for the state of things.
@@ -10,11 +10,11 @@
 #[cfg(all(feature = "wscanfd", feature = "gs-usb"))]
 compile_error!("pick one host interface: feature `wscanfd` or `gs-usb`, not both");
 #[cfg(not(any(feature = "wscanfd", feature = "gs-usb")))]
-compile_error!("pick a host interface: feature `wscanfd` (the default) or `gs-usb`");
-#[cfg(feature = "gs-usb")]
-compile_error!("the gs_usb interface isn't written yet");
+compile_error!("pick a host interface: feature `gs-usb` (the default) or `wscanfd`");
 
 mod can_chan;
+#[cfg(feature = "gs-usb")]
+mod gs_usb;
 mod serial_number;
 #[cfg(feature = "wscanfd")]
 mod wscanfd;
@@ -51,7 +51,10 @@ async fn main(spawner: Spawner) {
     let mut config = lpc54616_hal::Config::default();
     config.clocks = CLOCKS;
     let p = lpc54616_hal::init(config);
-    info!("waveshare-usb-can-fd-rs: milestone 2");
+    #[cfg(feature = "wscanfd")]
+    info!("waveshare-usb-can-fd-rs: wscanfd interface");
+    #[cfg(feature = "gs-usb")]
+    info!("waveshare-usb-can-fd-rs: gs_usb interface");
 
     // PWR red: PIO1_12 high with the other LED-matrix lines low (see CLAUDE.md, "LEDs"). Kept for the program's life.
     let pwr = Output::new(p.PIO1_12, Level::High);
@@ -77,6 +80,8 @@ async fn main(spawner: Spawner) {
     let driver = Driver::new(p.USB1, p.USBHSH, Irqs, usb::Config::default());
     #[cfg(feature = "wscanfd")]
     wscanfd::start(spawner, driver, serial);
+    #[cfg(feature = "gs-usb")]
+    gs_usb::start(spawner, driver, serial);
 }
 
 /// The case's CAN1: M_CAN0, TX PIO1_2, RX PIO1_3.

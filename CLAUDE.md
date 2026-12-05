@@ -30,10 +30,11 @@ One per build, chosen by a crate feature; `build` fails with a message on zero o
 
 | Feature | Host driver | State |
 |---|---|---|
-| `gs-usb` | `gs_usb`, in mainline Linux, USB ID 1d50:606f | **the target**; not written yet (fails to build with a message) |
-| `wscanfd` (default for now) | `wscanfd` (the user's own, out of tree), USB ID 04d8:0053 | a stepping stone; being written |
+| `gs-usb` (default) | `gs_usb`, in mainline Linux, USB ID 1d50:606f | **the target**; works, being tested (milestone 6) |
+| `wscanfd` | `wscanfd` (the user's own, out of tree), USB ID 04d8:0053 | a stepping stone; works |
 
-`wscanfd` stays the default until `gs-usb` works; then the default switches to `gs-usb`.
+`gs-usb` became the default on 5 Dec 2026 (user), once it worked: build `wscanfd` with
+`--no-default-features --features wscanfd`.
 
 - **`wscanfd`** is a stepping stone: its driver exists and works with today's protocol, so the CAN, USB and
   throughput work can be tested end to end before the `gs_usb` protocol is written. Everything below the protocol
@@ -223,7 +224,8 @@ M_CAN user manual (v3.3.1, same NBTP/DBTP layout as this chip's 3.2.1; checked 5
 
 **USB device details:** VID:PID 1d50:606f. Strings (decided 5 Dec 2026): our own manufacturer and product strings
 (not Waveshare's, candleLight's or "LinkLayer Labs" / "CANtact Pro"), and the EEPROM serial number as the serial
-string, so udev can tell two adapters apart. Channel 0 is the case's CAN1, channel 1 CAN2 (as in `wscanfd`).
+string, so udev can tell two adapters apart. Manufacturer "usb-can-fd-rs" (user, 5 Dec 2026: no "Waveshare" in
+our names), product "usb-can-fd-rs gs_usb". Channel 0 is the case's CAN1, channel 1 CAN2 (as in `wscanfd`).
 
 **Testing:** SocketCAN tools (`candump`, `cansend`, `cangen`) by hand first, then a test script in this repo
 (Python, raw CAN sockets, needs root for `ip link`, like `crosswire_test.py`): frames both ways, classic and FD,
@@ -260,10 +262,15 @@ the two ports), timestamps (monotonic, close to the host clock). Then part B of 
    - state changes name the counter that reached the state (TX, RX or both), as Linux's `can_change_state`;
      protocol errors: ACK, bit 0 and bit 1 set `PROT_TX`; location CRC sequence, else ACK slot.
 4. `src/gs_usb/mod.rs`: the USB device, control requests, IN and OUT tasks; `gs_usb` binds, `cansend`/`candump`
-   work.
-5. Error frames, bus-error reporting, the bus-off policy, dropped-frame reports.
+   work. **Done 5 Dec 2026:** `gs_usb` binds and creates `can0`/`can1` with the limits above; a smoke test (classic
+   1M and FD 1M/5M BRS, one frame each way, bus-error reporting on) delivered every frame with its echo, no errors.
+   The host turns hardware timestamps on (mode flags 0x1010 classic, 0x1110 FD).
+5. Error frames, bus-error reporting, the bus-off policy, dropped-frame reports. **Written with step 4, not tested
+   yet:** the IN task turns `Dropped` into an error frame then the echo, `State` into `CRTL`/`BUSOFF` (with
+   `RESTARTED` first when leaving bus-off), `BusError` into one `PROT` frame; the overflow flag goes on the next
+   received or error frame.
 6. The test script; the benchmark through `gs_usb`; compare with `wscanfd`.
-7. `gs-usb` becomes the default feature.
+7. `gs-usb` becomes the default feature. **Done 5 Dec 2026** (user), ahead of steps 5 and 6.
 
 ## Rules for this repo
 
@@ -288,6 +295,7 @@ the two ports), timestamps (monotonic, close to the host clock). Then part B of 
 | `gs-usb` USB ID (user, 4 Dec 2026) | 1d50:606f (candleLight's). |
 | Other software (user, 5 Dec 2026) | Plan without changes to anything but this firmware and our `wscanfd`: no upstream `gs_usb` patch (the former milestone 7 is dropped), no protocol extensions the mainline driver doesn't know. |
 | Speed (user, 5 Dec 2026) | No hot code in SRAMX until the firmware is done (evaluated then); speed comes from the code. The 7-8 % window-test slowdown of milestone 6 step 2 is accepted for now. |
+| Name (user, 5 Dec 2026) | No "Waveshare" in the names this project chooses (it may be a trademark, and this is an independent project): USB strings say "usb-can-fd-rs". The project itself (repo, crate) is to be renamed too, later. Naming the board it runs on, as a fact, stays. |
 | `wscanfd` driver (user, 5 Dec 2026) | The user's fork (branch `Waveshare-USB-CAN-FD-B`), not upstream `harvie256/main`: only the fork has echo mode (a frame counts as sent on its echo, i.e. when ACKed). Upstream counts a frame as sent when USB takes it. |
 
 ## Where things are
@@ -324,7 +332,8 @@ later: a larger echo window in `wscanfd` for this firmware (8 instead of 4: we p
 and splitting the channel task (~20 us of CPU per frame).
 
 **Milestone 6, the `gs-usb` interface, is under way:** plan agreed (see "Plan for milestone 6"), steps 1 (HAL) and 2
-(`can_chan`) and 3 (`src/gs_usb/proto.rs`) done; next, step 4 (`src/gs_usb/mod.rs`).
+(`can_chan`), 3 (`src/gs_usb/proto.rs`) and 4 (`src/gs_usb/mod.rs`, smoke-tested) done; step 5's code is written;
+next, testing it (`noack`, bus-off, protocol errors).
 
 **HAL changes since milestone 5:** the USB 48 MHz clock is chosen by the HAL from any crystal
 (`usb::Config.clock_source`, default `Auto`); `src/main.rs` asserts at compile time that it comes from the USB PLL.
@@ -361,9 +370,15 @@ Code:
     retransmission off) map to the HAL's configuration.
 - `src/wscanfd/proto.rs`: framing, checksum, payload parsers (InitCAN, StartCAN, Transmit, ResetCAN, ClearBuffer,
   GetStatus, GetPara, filter), the records, the replies. No hardware access; 15 host tests (see "Workflow").
-- `src/gs_usb/proto.rs` (not built into the firmware until step 4): the `gs_usb` control requests and their
-  replies, frames both ways, error frames (state changes, bus errors, restart, dropped frames). No hardware access;
-  17 host tests that read and write frames as the driver does.
+- `src/gs_usb/proto.rs`: the `gs_usb` control requests and their replies, frames both ways, error frames (state
+  changes, bus errors, restart, dropped frames). No hardware access; 17 host tests that read and write frames as the
+  driver does.
+- `src/gs_usb/mod.rs`: the USB device (1d50:606f, interface 0, bulk 0x81 IN and 0x01 OUT shared by both channels);
+  the control handler (synchronous: checks timings against the HAL limits and keeps them per channel, `MODE` goes to
+  the channel task with `post`, `GET_STATE` from `bus_status()`); the OUT task (one frame per transfer into the
+  channel's `tx` queue, tag = `echo_id`; a frame that can't be built is reported `Dropped`, so the host gets its slot
+  back); one IN task for both channels' events (taken in turn), one frame per transfer, an event becoming up to two
+  frames. Timestamps per channel as `MODE` asked.
 - `src/wscanfd/mod.rs`: the USB device; the command task (reads 0x01, handles each packet; Transmit goes to the
   channel's `tx` queue, the rest to `control()`, replies on 0x81); one records task per channel (0x82/0x83: packs as
   many whole records as fit in 511 bytes per transfer; the endpoint is armed only when there are records). Records
@@ -398,7 +413,8 @@ Size (4 Dec, `opt-level = "s"`): 50 KB of flash, 40 KB of RAM.
 2. **CAN with today's protocol.** InitCAN (0x8002), StartCAN (0x8003), Transmit (0x8004), ResetCAN (0x8009) and the
    filter command (0x800B, accept-all first), as the kernel driver uses them; ClearBuffer (0x800C), GetStatus
    (0x800D) and GetPara (0x800E), which the Python library uses. Received frames and echoes on 0x82/0x83.
-3. **The host tests pass**, with the two CAN ports wired together. Run them with
+3. **The host tests pass**, with the two CAN ports wired together and the `wscanfd` build flashed
+   (`--no-default-features --features wscanfd`). Run them with
    `~/Workspace/Projects/waveshare-usb-can-fd-linux/.venv/bin/python`:
    - `can_selftest.py`: 37 tests (location in `rust-embassy.md`, "What carries over unchanged").
    - wscanfd repo `tools/crosswire_test.py`: 18 tests. `noack` expects an echo for a frame nobody ACKed; with this
@@ -408,8 +424,8 @@ Size (4 Dec, `opt-level = "s"`): 50 KB of flash, 40 KB of RAM.
    better.
 5. **Throughput** above stock (goal 1), with `wscanfd`. Done 5 Dec 2026 (see "State").
 6. **`gs-usb` interface (the target):** both channels, CAN FD, echo, error frames, bus-error reporting, state,
-   timestamps (goal 2), and at least the throughput reached with `wscanfd`. Then `gs-usb` becomes the default
-   feature.
+   timestamps (goal 2), and at least the throughput reached with `wscanfd`. `gs-usb` is already the default
+   feature (5 Dec 2026).
 7. The LEDs.
 
 Later, if the repo goes public: a way to update the firmware without a J-Link, e.g. our own USB DFU mode.
@@ -573,7 +589,8 @@ task, and the data is copied once. Levers if it isn't enough:
 
 ## Workflow
 
-- **Build:** `cargo build --release` and `cargo clippy --release` must stay free of warnings.
+- **Build:** `cargo build --release` and `cargo clippy --release` must stay free of warnings, for both features
+  (`wscanfd`: add `--no-default-features --features wscanfd`, also to `cargo run`).
 - **Host tests** (protocol code only, no embedded dependencies):
   `rustc --edition 2024 --test src/wscanfd/proto.rs -o target/proto-test && target/proto-test` and
   `rustc --edition 2024 --test src/gs_usb/proto.rs -o target/gs-usb-proto-test && target/gs-usb-proto-test`.

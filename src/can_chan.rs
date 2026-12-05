@@ -104,10 +104,13 @@ pub enum Ctrl {
     /// Off the bus; frames not sent yet are dropped. The configuration stays.
     Reset,
     /// Drop the frames not sent yet; stays on the bus.
+    #[cfg_attr(not(feature = "wscanfd"), allow(dead_code))]
     Clear,
     /// Off the bus, configuration forgotten.
+    #[cfg_attr(not(feature = "wscanfd"), allow(dead_code))]
     Close,
     /// Counters and protocol status.
+    #[cfg_attr(not(feature = "wscanfd"), allow(dead_code))]
     Status,
 }
 
@@ -225,6 +228,7 @@ impl Chan {
     }
 
     /// Asks the channel task to do `c` and waits for the result. One caller at a time.
+    #[cfg_attr(not(feature = "wscanfd"), allow(dead_code))]
     pub async fn control(&self, c: Ctrl) -> Response {
         self.ctrl.send((c, true)).await;
         self.response.wait().await
@@ -700,12 +704,7 @@ fn hal_config(c: &Config) -> Option<can::Config> {
 
 fn bit_timing(t: &Timing) -> Option<BitTiming> {
     let byte = |v: u16| u8::try_from(v).ok();
-    Some(BitTiming::new(
-        t.brp,
-        byte(t.tseg1)?,
-        byte(t.tseg2)?,
-        byte(t.sjw)?,
-    ))
+    Some(BitTiming::new(t.brp, byte(t.tseg1)?, byte(t.tseg2)?, byte(t.sjw)?))
 }
 
 /// The frames in flight, oldest first, in a ring of `MAX_IN_FLIGHT` slots.
@@ -752,7 +751,9 @@ impl InFlightList {
 
     /// The slot of the frame with `marker`, counted from the oldest.
     fn position(&self, marker: u8) -> Option<usize> {
-        self.slots.iter().position(|s| s.as_ref().is_some_and(|f| f.marker == marker))
+        self.slots
+            .iter()
+            .position(|s| s.as_ref().is_some_and(|f| f.marker == marker))
     }
 
     /// Takes the frame out of slot `pos`; `None` if that slot is empty. Positions stay valid until [`trim`](Self::trim).

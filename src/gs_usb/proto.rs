@@ -89,10 +89,11 @@ pub mod feature {
 pub mod mode_flag {
     pub const LISTEN_ONLY: u32 = 1 << 0;
     pub const LOOP_BACK: u32 = 1 << 1;
+    /// Not supported (the M_CAN has no triple sampling): only the tests use it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub const TRIPLE_SAMPLE: u32 = 1 << 2;
     pub const ONE_SHOT: u32 = 1 << 3;
     pub const HW_TIMESTAMP: u32 = 1 << 4;
-    pub const PAD_PKTS_TO_MAX_PKT_SIZE: u32 = 1 << 7;
     pub const FD: u32 = 1 << 8;
     pub const BERR_REPORTING: u32 = 1 << 12;
 }
@@ -124,7 +125,6 @@ pub mod err {
     pub const DLC: u8 = 8;
 
     pub const TX_TIMEOUT: u32 = 0x0001;
-    pub const LOSTARB: u32 = 0x0002;
     /// Controller problems: `data[1]`.
     pub const CRTL: u32 = 0x0004;
     /// Protocol violations: `data[2]` (type), `data[3]` (location).
@@ -138,7 +138,6 @@ pub mod err {
     pub const CNT: u32 = 0x0200;
 
     // data[1]
-    pub const CRTL_RX_OVERFLOW: u8 = 0x01;
     pub const CRTL_RX_WARNING: u8 = 0x04;
     pub const CRTL_TX_WARNING: u8 = 0x08;
     pub const CRTL_RX_PASSIVE: u8 = 0x10;
@@ -402,6 +401,8 @@ impl HostFrame<'_> {
     pub fn brs(&self) -> bool {
         self.flags & frame_flag::BRS != 0
     }
+    /// Not used yet: the firmware doesn't set ESI on frames it sends.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn esi(&self) -> bool {
         self.flags & frame_flag::ESI != 0
     }

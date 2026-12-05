@@ -38,8 +38,9 @@ opt-level = "s"
 
 # The host interface: exactly one.
 [features]
-default = ["wscanfd"]
-# The protocol of the Linux `wscanfd` driver (USB 04d8:0053): the stepping stone, default until gs-usb works.
-wscanfd = []
-# The gs_usb protocol (USB 1d50:606f), for the mainline Linux `gs_usb` driver: the target (not written yet).
+default = ["gs-usb"]
+# The gs_usb protocol (USB 1d50:606f), for the mainline Linux `gs_usb` driver: the target.
 gs-usb = []
+# The protocol of the Linux `wscanfd` driver (USB 04d8:0053): the stepping stone. Build with
+# `--no-default-features --features wscanfd`.
+wscanfd = []
