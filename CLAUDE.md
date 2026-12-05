@@ -487,6 +487,35 @@ Size (4 Dec, `opt-level = "s"`): 50 KB of flash, 40 KB of RAM.
 7. The LEDs.
 
 Later, if the repo goes public: a way to update the firmware without a J-Link, e.g. our own USB DFU mode.
+- `gs_usb` has no update request; candleLight adds a DFU runtime interface whose detach jumps to the STM32 ROM
+  bootloader, and `dfu-util` does the rest.
+- **The LPC54616's boot ROM can do it** (UM10912 rev. 2.4, ch. 3 table 5 and ch. 5 table 80, read 5 Dec 2026): IAP
+  command 57 (`ReinvokeISP`) with ISP type 9 = USB1 starts the ROM's USB ISP on our port, as mass storage by
+  default or as **USB DFU** with byte 0 = `0xAA`. No bootloader of our own needed.
+- Allowed on this board: our image's ECRP `0xFFFFFFFF` is "least restrictive" (ISP entry from IAP allowed), and
+  the OTP ECRP word `0x8000_0001` leaves `CRP_ISP_DISABLE_IAP` (bit 7) clear.
+- The ROM's USB1 MSC mode was seen on this board (1 Dec 2026): `1fc9:001c` "LPC MCU IFLASH", boot ROM 19.1, a drive
+  `CRP DISABLD` with the flash as `firmware.bin` (replacing that file reprograms the flash; not tried).
+- **The ROM's DFU mode, tried 5 Dec 2026** (a test build that called `ReinvokeISP` 8 s after start, with interrupts
+  off, every NVIC line disabled and cleared, and a USB soft disconnect first; the code is kept outside the repo
+  until the feature is written): the adapter came back as **`1fc9:001e`** "LPC" (NXP Semiconductors, serial
+  `ABCD123456789`, bcdDevice 19.01), high speed, one DFU-mode interface (class 0xFE/1/2) with two alternate
+  settings, alt 0 "FLASH" and alt 1 "RAM". DFU 1.1, `wTransferSize` 512, upload and download supported,
+  manifestation tolerant, will detach. `dfu-util` 0.11 (as root: no udev rule yet) lists it and **reads the whole
+  flash** (`-a 0 -U`, 524288 bytes): identical to the flashed image (`rust-objcopy -O binary`) except two
+  alignment gaps between sections, which read 0xFF (never programmed) where objcopy writes 0. A replug boots the
+  firmware again.
+- **Writing works too** (5 Dec 2026): `dfu-util -d 1fc9:001e -a 0 -D firmware.bin` with the default build as
+  `rust-objcopy -O binary` (90 376 bytes, vector checksum and ECRP already in the image). Download 100 %, then
+  `dfuMANIFEST`; the ROM then **starts the new firmware by itself** (`1d50:606f`, no replug), and `dfu-util` ends
+  with "unable to read DFU status after completion (LIBUSB_ERROR_IO)", harmless: the device had already left. Read
+  back over SWD, the flash equals the file byte for byte. `dfu-util` warns about the missing DFU suffix (`dfu-suffix
+  -a` adds one). Not tried: what the "RAM" alt is for.
+- So the feature needs only: a DFU runtime interface whose detach calls `ReinvokeISP` (the tested code is in the
+  private documentation folder, `code/rom_isp.rs`: interrupts off, NVIC cleared, USB soft disconnect, IAP 57), a udev rule for
+  `1fc9:001e`, and a `.bin` build step. The runtime interface makes the device composite: the MS OS 2.0
+  descriptors must then go into a function subset for interface 0, and `gs_usb`, cangaroo and python-can need
+  checking against the new layout.
 
 ## The USB device (`wscanfd`)
 
