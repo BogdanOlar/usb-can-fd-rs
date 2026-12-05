@@ -235,7 +235,7 @@ mod platform {
 
     pub fn find() -> Result<Option<Drive>> {
         let dir = Path::new("/Volumes").join(LABEL);
-        Ok(dir.join(super::FILE).is_file().then(|| Drive { dir, device: None }))
+        Ok(dir.join(super::FILE).is_file().then_some(Drive { dir, device: None }))
     }
 
     pub fn release(d: &Drive) -> Result<()> {

@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf
+          components: clippy, rustfmt
+      - run: cargo fmt --check
+      - name: Build and lint every configuration
+        run: |
+          set -eu
+          for f in "" "--features prof" "--features gs-usb-cangaroo-compat" \
+                   "--no-default-features --features wscanfd" "--no-default-features --features wscanfd,prof"; do
+            echo "::group::$f"
+            cargo build --release $f
+            cargo clippy --release $f -- -D warnings
+            echo "::endgroup::"
+          done
+      - name: Host tests
+        run: |
+          set -eu
+          mkdir -p target
+          rustc --edition 2024 --test src/gs_usb/proto.rs -o target/gs-usb-proto-test && target/gs-usb-proto-test
+          rustc --edition 2024 --test src/wscanfd/proto.rs -o target/proto-test && target/proto-test
+
+  flasher:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: tools/flasher
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --check
+      - run: cargo clippy --release -- -D warnings
+      - run: cargo test --release

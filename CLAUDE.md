@@ -56,6 +56,8 @@ In order of priority:
 | `src/prof.rs` | Profiling (feature `prof`). |
 | `tools/scripts/gs_usb_test.py` | Board tests and the benchmark through Linux's `gs_usb` (needs root). |
 | `tools/flasher/` | `usb-can-fd-rs-flasher`, a host tool (nusb): installs, updates, backs up or restores the firmware through the boot ROM's drive mode, from any state (stock included). Its own crate, built for the host. |
+| `tools/scripts/build-images.sh` | Builds the three release images (`gs-usb`, `gs-usb-cangaroo-compat`, `wscanfd`) as raw binaries into `target/images/`. |
+| `.github/workflows/` | CI (every configuration, clippy, host tests, the flasher on three OSes); a version tag `vX.Y.Z` makes a draft release with the images, the flasher binaries and `SHA256SUMS`. |
 | `tools/scripts/dfu-update.sh` | Builds and writes a firmware over USB with `dfu-util`. |
 | `tools/udev/70-usb-can-fd-rs.rules` | User access to the adapter and to the boot ROM's DFU mode. |
 
@@ -306,4 +308,6 @@ What was learned getting there:
 - **Profiling:** feature `prof`: CPU time and polls per task, idle time, time per interrupt, once a second while the
   CAN channels are busy. With `PC_SAMPLING = true` in `src/prof.rs`, SysTick samples PC/LR at ~8 kHz and logs them
   once (`pcs …` lines; map with `addr2line -e <elf> -f -i -C`).
+- **Release:** bump `version` in Cargo.toml, commit, tag `vX.Y.Z` (the workflow checks they match) and push the tag; then
+  check and publish the draft release.
 - **Commits:** short imperative messages, optionally prefixed with the area (`USB: …`, `Proto: …`).
