@@ -4,6 +4,7 @@ version = "1.0.0"
 edition = "2024"
 description = "Installs usb-can-fd-rs on a USB-CAN-FD-B adapter over USB, updates it, or puts the stock firmware back"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/BogdanOlar/usb-can-fd-rs"
 publish = false
 
 [dependencies]

@@ -5,6 +5,7 @@ version = "1.0.0"
 edition = "2024"
 description = "Rust/Embassy firmware for the Waveshare USB-CAN-FD-B adapter (LPC54616)"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/BogdanOlar/usb-can-fd-rs"
 publish = false
 
 [dependencies]
