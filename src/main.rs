@@ -15,13 +15,11 @@ compile_error!(
 compile_error!("pick a host interface: feature `gs-usb` (the default) or `wscanfd`");
 
 mod can_chan;
-#[cfg(feature = "gs-usb")]
 mod dfu;
 #[cfg(feature = "gs-usb")]
 mod gs_usb;
 #[cfg(feature = "prof")]
 mod prof;
-#[cfg(feature = "gs-usb")]
 mod rom_isp;
 mod serial_number;
 mod version;

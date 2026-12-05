@@ -51,7 +51,9 @@ pub fn start(spawner: Spawner, driver: UsbDriver, serial: [u8; serial_number::LE
 
     static CONFIG_DESC: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; 256]);
     static BOS_DESC: ConstStaticCell<[u8; 64]> = ConstStaticCell::new([0; 64]);
-    static CONTROL_BUF: ConstStaticCell<[u8; 64]> = ConstStaticCell::new([0; 64]);
+    // Holds the DFU interface's name (~80 bytes).
+    static CONTROL_BUF: ConstStaticCell<[u8; 128]> = ConstStaticCell::new([0; 128]);
+    const _: () = core::assert!(128 >= crate::dfu::CONTROL_BUF_MIN);
     let mut builder = Builder::new(
         driver,
         config,
@@ -69,6 +71,10 @@ pub fn start(spawner: Spawner, driver: UsbDriver, serial: [u8; serial_number::LE
     let can1_in = alt.endpoint_bulk_in(Some(EndpointAddress::from_parts(2, Direction::In)), MPS);
     let can2_in = alt.endpoint_bulk_in(Some(EndpointAddress::from_parts(3, Direction::In)), MPS);
     drop(function);
+
+    // Interface 1: firmware updates through the boot ROM's DFU mode (not part of the `wscanfd` protocol; its driver
+    // binds interface 0 only). No MS OS descriptors: this device has none.
+    crate::dfu::add(spawner, &mut builder, false);
     let device = builder.build();
 
     let info = proto::DeviceInfo {

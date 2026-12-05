@@ -2,8 +2,9 @@
 //! the firmware hands over to the boot ROM's DFU mode ([`rom_isp`](crate::rom_isp)), where `dfu-util` writes the
 //! new image; the ROM then starts it.
 //!
-//! `dfu-util -d 1d50:606f,1fc9:001e -a 0 -D firmware.bin`: the first ID is this device (runtime), the second the
-//! ROM's DFU mode.
+//! `dfu-util -d 1d50:606f,1fc9:001e -a 0 -D firmware.bin` (`04d8:0053` for `wscanfd` builds): the first ID is this
+//! device (runtime), the second the ROM's DFU mode. In both builds it's interface 1: the host drivers (`gs_usb`,
+//! `wscanfd`) bind interface 0 only.
 
 use defmt::info;
 use embassy_executor::Spawner;
@@ -20,6 +21,10 @@ use crate::rom_isp;
 
 /// The interface's name, with the running firmware's version and commit (`dfu-util -l`, `lsusb -v`).
 const NAME: &str = concat!("usb-can-fd-rs DFU ", crate::version_string!());
+/// The smallest control buffer the device may have: `embassy-usb` writes the name's string descriptor there (2
+/// header bytes, UTF-16, and it wants one byte to spare) and panics if it doesn't fit. Hosts read the name at any
+/// time (udev, fwupd, `lsusb -v`).
+pub const CONTROL_BUF_MIN: usize = 2 + 2 * NAME.len() + 1;
 /// This interface's own device interface GUID, for Windows (WinUSB): `dfu-util` finds it through libusb.
 const DEVICE_INTERFACE_GUID: &str = "{a4e80653-1528-415d-985a-f7c47ed5a660}";
 
@@ -43,17 +48,20 @@ const DETACH_DELAY: Duration = Duration::from_millis(50);
 
 static DETACH: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-/// Adds the DFU runtime interface (a function of its own, with WinUSB for Windows) and starts the task that
-/// detaches.
-pub fn add<'d, D: Driver<'d>>(spawner: Spawner, builder: &mut Builder<'d, D>) {
+/// Adds the DFU runtime interface (a function of its own) and starts the task that detaches. With `winusb`, the
+/// function gets MS OS 2.0 descriptors (WinUSB and its own GUID): the device must have the descriptor set
+/// (`Builder::msos_descriptor`).
+pub fn add<'d, D: Driver<'d>>(spawner: Spawner, builder: &mut Builder<'d, D>, winusb: bool) {
     static HANDLER: StaticCell<Dfu> = StaticCell::new();
     let name = builder.string();
     let mut function = builder.function(0xFE, 0x01, 0x01);
-    function.msos_feature(msos::CompatibleIdFeatureDescriptor::new("WINUSB", ""));
-    function.msos_feature(msos::RegistryPropertyFeatureDescriptor::new(
-        "DeviceInterfaceGUIDs",
-        msos::PropertyData::RegMultiSz(&[DEVICE_INTERFACE_GUID]),
-    ));
+    if winusb {
+        function.msos_feature(msos::CompatibleIdFeatureDescriptor::new("WINUSB", ""));
+        function.msos_feature(msos::RegistryPropertyFeatureDescriptor::new(
+            "DeviceInterfaceGUIDs",
+            msos::PropertyData::RegMultiSz(&[DEVICE_INTERFACE_GUID]),
+        ));
+    }
     let mut interface = function.interface();
     let iface = interface.interface_number();
     let mut alt = interface.alt_setting(0xFE, 0x01, 0x01, Some(name));

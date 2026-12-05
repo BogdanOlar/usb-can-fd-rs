@@ -115,8 +115,9 @@ pub fn start(spawner: Spawner, driver: UsbDriver, serial: [u8; serial_number::LE
     static BOS_DESC: ConstStaticCell<[u8; 64]> = ConstStaticCell::new([0; 64]);
     // The MS OS 2.0 set: ~340 bytes for two functions.
     static MSOS_DESC: ConstStaticCell<[u8; 512]> = ConstStaticCell::new([0; 512]);
-    // Holds the longest control reply (`BT_CONST_EXT`, 72 bytes).
+    // Holds the longest control reply (`BT_CONST_EXT`, 72 bytes) and the DFU interface's name (~80 bytes).
     static CONTROL_BUF: ConstStaticCell<[u8; 128]> = ConstStaticCell::new([0; 128]);
+    const _: () = core::assert!(128 >= crate::dfu::CONTROL_BUF_MIN);
     static HANDLER: StaticCell<Control> = StaticCell::new();
     let mut builder = Builder::new(
         driver,
@@ -149,7 +150,7 @@ pub fn start(spawner: Spawner, driver: UsbDriver, serial: [u8; serial_number::LE
     builder.handler(HANDLER.init(Control::new()));
 
     // Interface 1: firmware updates through the boot ROM's DFU mode.
-    crate::dfu::add(spawner, &mut builder);
+    crate::dfu::add(spawner, &mut builder, true);
     let device = builder.build();
 
     spawner.spawn(usb_task(device).unwrap());

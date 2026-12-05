@@ -387,8 +387,7 @@ echoing on the ACK costs the frame's bus time in every round trip (see "Performa
 later: a larger echo window in `wscanfd` for this firmware (8 instead of 4: we pull ahead of stock from window 4 on),
 and splitting the channel task (~20 us of CPU per frame).
 
-**Milestone 6, the `gs-usb` interface:** all 7 steps of the plan done (5 Dec 2026); waiting for the user's call that
-the milestone is done. `scripts/gs_usb_test.py` passes 31/31; the benchmark through `gs_usb` matches `wscanfd` at
+**Milestone 6, the `gs-usb` interface, is done (5 Dec 2026, user's call).** `scripts/gs_usb_test.py` passes 31/31; the benchmark through `gs_usb` matches `wscanfd` at
 milestone 5 in every burst case, at the bus limit (see "Performance", "Through `gs_usb`").
 
 **HAL changes since milestone 5:** the USB 48 MHz clock is chosen by the HAL from any crystal
@@ -486,7 +485,7 @@ Size (4 Dec, `opt-level = "s"`): 50 KB of flash, 40 KB of RAM.
 5. **Throughput** above stock (goal 1), with `wscanfd`. Done 5 Dec 2026 (see "State").
 6. **`gs-usb` interface (the target):** both channels, CAN FD, echo, error frames, bus-error reporting, state,
    timestamps (goal 2), and at least the throughput reached with `wscanfd`. `gs-usb` is already the default
-   feature (5 Dec 2026).
+   feature (5 Dec 2026). Done 5 Dec 2026.
 7. The LEDs.
 
 Later, if the repo goes public: a way to update the firmware without a J-Link, e.g. our own USB DFU mode.
@@ -513,7 +512,7 @@ Later, if the repo goes public: a way to update the firmware without a J-Link, e
   with "unable to read DFU status after completion (LIBUSB_ERROR_IO)", harmless: the device had already left. Read
   back over SWD, the flash equals the file byte for byte. `dfu-util` warns about the missing DFU suffix (`dfu-suffix
   -a` adds one). Not tried: what the "RAM" alt is for.
-- **Written (5 Dec 2026), `gs-usb` builds only:** `src/dfu.rs`, a DFU runtime interface (interface 1,
+- **Written (5 Dec 2026), first for `gs-usb` builds:** `src/dfu.rs`, a DFU runtime interface (interface 1,
   "usb-can-fd-rs DFU", DFU 1.1; `DFU_DETACH` -> 50 ms -> `rom_isp::reinvoke_usb1_dfu`, which also holds both
   M_CANs in reset so the adapter leaves the bus); the device is composite now (bcdDevice 1.01), with the MS OS 2.0
   descriptors per function (interface 0 candleLight's GUID, interface 1 WinUSB with its own GUID);
@@ -529,18 +528,24 @@ Later, if the repo goes public: a way to update the firmware without a J-Link, e
   Windows 10 (VM, `gs-usb-cangaroo-compat` build, 5 Dec 2026): two devices on WinUSB without a driver install
   (the CAN interface and "usb-can-fd-rs DFU"); cangaroo finds both channels, traces and stops cleanly. Not
   tested yet: python-can on Windows, `dfu-util` on Windows.
-- **To consider later (user, 5 Dec 2026): the DFU interface in `wscanfd` builds too.** Safe: the `wscanfd` driver
-  binds interface 0 only (`USB_DEVICE_INTERFACE_NUMBER(…, 0)`, and its probe refuses other interfaces), and DFU is
-  a separate interface, not a `wscanfd` command. Needs: `dfu::add` without the MS OS descriptors (the `wscanfd`
-  device has none), a udev rule for 04d8:0053 (not our ID: it also matches stock adapters, harmlessly), and
-  `dfu-util -d 04d8:0053,1fc9:001e` in the script.
+- **`wscanfd` builds have it too (written 5 Dec 2026, user's call):** safe, since the `wscanfd` driver binds
+  interface 0 only (`USB_DEVICE_INTERFACE_NUMBER(…, 0)`, and its probe refuses other interfaces), and DFU is a
+  separate interface, not a `wscanfd` command. `dfu::add(…, winusb)`: no MS OS descriptors there (the `wscanfd`
+  device has none). The udev rule also covers 04d8:0053 (not our ID: it also matches stock adapters, harmlessly,
+  they have no DFU interface). `scripts/dfu-update.sh` takes the USB ID the adapter has now (1d50:606f, 04d8:0053,
+  or 1fc9:001e when already in the ROM's DFU mode), so any build replaces any other. Tested 5 Dec 2026, both ways:
+  `gs-usb` -> `wscanfd` (the driver binds, can0/can1) and `wscanfd` -> `gs-usb`. Found on the way: the `wscanfd`
+  device's control buffer was 64 bytes, and `embassy-usb` **panics** when a string descriptor doesn't fit: the
+  DFU interface's name (~80 bytes) killed the firmware as soon as a host read it (fwupd did, 11 s after
+  enumeration; every control request then failed with EPROTO). Now 128 bytes in both builds, with a compile-time
+  check against `dfu::CONTROL_BUF_MIN`.
 
 ## The USB device (`wscanfd`)
 
 `wscanfd` binds to VID:PID **04d8:0053**, interface 0, and checks for bulk endpoints 0x01, 0x81, 0x82 and 0x83.
 Everything else is free to change. The scaffold keeps the original device's other details (`usb-descriptors.txt`):
 bcdDevice 1.00, strings "NXP SEMICONDUCTORS" / "USB CANFD DEBUG", 500 mA, one vendor interface (class 0xFF), no
-serial string descriptor.
+serial string descriptor. Since 5 Dec 2026 also interface 1, the DFU runtime interface (see "Milestones", "Later").
 
 The adapter's serial number is stored in the chip's EEPROM, and the device info reply reports it. **The EEPROM is
 read-only for this firmware: never write it, and never call anything that might** (see "Reading the serial number
