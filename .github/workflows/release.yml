@@ -75,6 +75,11 @@ jobs:
         run: |
           cd dist
           sha256sum * > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "$GITHUB_REF_NAME" \
-            --notes "Firmware images (.bin) and the flasher for Linux, Windows and macOS. See the README, \"Installing\"." \
-            *
+          # A tag moved before the release was published: replace the draft's files.
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber *
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "$GITHUB_REF_NAME" \
+              --notes "Firmware images (.bin) and the flasher for Linux, Windows and macOS. See the README, \"Installing\"." \
+              *
+          fi
