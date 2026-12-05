@@ -1,0 +1,10 @@
+# Access for the logged-in user, so `dfu-util` works without root (scripts/dfu-update.sh). Install with:
+#   sudo cp udev/70-usb-can-fd-rs.rules /etc/udev/rules.d/ && sudo udevadm control --reload
+# then replug the adapter.
+
+# The adapter running this firmware: `dfu-util` sends DFU_DETACH to its DFU interface (interface 1; Linux's gs_usb
+# driver keeps interface 0).
+SUBSYSTEM=="usb", ATTR{idVendor}=="1d50", ATTR{idProduct}=="606f", TAG+="uaccess"
+# The LPC546xx boot ROM's USB DFU mode, where the firmware hands over to for the update. Note: this matches any
+# LPC546xx in that mode, not only this adapter.
+SUBSYSTEM=="usb", ATTR{idVendor}=="1fc9", ATTR{idProduct}=="001e", TAG+="uaccess"

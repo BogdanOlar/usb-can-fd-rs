@@ -100,7 +100,8 @@ pub fn start(spawner: Spawner, driver: UsbDriver, serial: [u8; serial_number::LE
     config.device_sub_class = 0;
     config.device_protocol = 0;
     config.composite_with_iads = false;
-    config.device_release = 0x0100;
+    // 1.01 since the DFU interface: Windows keys its cached driver setup on it, and the layout changed.
+    config.device_release = 0x0101;
     // Our own strings: the driver treats "LinkLayer Labs" / "CANtact Pro" as another device.
     config.manufacturer = Some("usb-can-fd-rs");
     config.product = Some("usb-can-fd-rs gs_usb");
@@ -111,7 +112,8 @@ pub fn start(spawner: Spawner, driver: UsbDriver, serial: [u8; serial_number::LE
 
     static CONFIG_DESC: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; 256]);
     static BOS_DESC: ConstStaticCell<[u8; 64]> = ConstStaticCell::new([0; 64]);
-    static MSOS_DESC: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; 256]);
+    // The MS OS 2.0 set: ~340 bytes for two functions.
+    static MSOS_DESC: ConstStaticCell<[u8; 512]> = ConstStaticCell::new([0; 512]);
     // Holds the longest control reply (`BT_CONST_EXT`, 72 bytes).
     static CONTROL_BUF: ConstStaticCell<[u8; 128]> = ConstStaticCell::new([0; 128]);
     static HANDLER: StaticCell<Control> = StaticCell::new();
@@ -124,16 +126,18 @@ pub fn start(spawner: Spawner, driver: UsbDriver, serial: [u8; serial_number::LE
         CONTROL_BUF.take(),
     );
 
-    // So Windows (8.1 and later) binds WinUSB by itself, with candleLight's device interface GUID: host software
-    // finds the device by it (candle_api) or through libusb (python-can).
+    // So Windows (8.1 and later) binds WinUSB by itself to each interface (the device is composite: `gs_usb`, then
+    // DFU). Interface 0 gets candleLight's device interface GUID: host software finds it by that (candle_api) or
+    // through libusb (python-can).
     builder.msos_descriptor(msos::windows_version::WIN8_1, MSOS_VENDOR_CODE);
-    builder.msos_feature(msos::CompatibleIdFeatureDescriptor::new("WINUSB", ""));
-    builder.msos_feature(msos::RegistryPropertyFeatureDescriptor::new(
+
+    // Interface 0: Linux's `gs_usb` binds to interface 0 only.
+    let mut function = builder.function(0xFF, 0, 0);
+    function.msos_feature(msos::CompatibleIdFeatureDescriptor::new("WINUSB", ""));
+    function.msos_feature(msos::RegistryPropertyFeatureDescriptor::new(
         "DeviceInterfaceGUIDs",
         msos::PropertyData::RegMultiSz(&[DEVICE_INTERFACE_GUID]),
     ));
-
-    let mut function = builder.function(0xFF, 0, 0);
     let mut interface = function.interface();
     let mut alt = interface.alt_setting(0xFF, 0, 0, None);
     // 0x81 and 0x02, as candleLight: Linux's `gs_usb` used exactly these up to 6.12 (later it takes the first bulk
@@ -142,6 +146,9 @@ pub fn start(spawner: Spawner, driver: UsbDriver, serial: [u8; serial_number::LE
     let ep_out = alt.endpoint_bulk_out(Some(EndpointAddress::from_parts(2, Direction::Out)), MPS);
     drop(function);
     builder.handler(HANDLER.init(Control::new()));
+
+    // Interface 1: firmware updates through the boot ROM's DFU mode.
+    crate::dfu::add(spawner, &mut builder);
     let device = builder.build();
 
     spawner.spawn(usb_task(device).unwrap());

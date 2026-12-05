@@ -497,8 +497,7 @@ Later, if the repo goes public: a way to update the firmware without a J-Link, e
 - The ROM's USB1 MSC mode was seen on this board (1 Dec 2026): `1fc9:001c` "LPC MCU IFLASH", boot ROM 19.1, a drive
   `CRP DISABLD` with the flash as `firmware.bin` (replacing that file reprograms the flash; not tried).
 - **The ROM's DFU mode, tried 5 Dec 2026** (a test build that called `ReinvokeISP` 8 s after start, with interrupts
-  off, every NVIC line disabled and cleared, and a USB soft disconnect first; the code is kept outside the repo
-  until the feature is written): the adapter came back as **`1fc9:001e`** "LPC" (NXP Semiconductors, serial
+  off, every NVIC line disabled and cleared, and a USB soft disconnect first; now `src/rom_isp.rs`): the adapter came back as **`1fc9:001e`** "LPC" (NXP Semiconductors, serial
   `ABCD123456789`, bcdDevice 19.01), high speed, one DFU-mode interface (class 0xFE/1/2) with two alternate
   settings, alt 0 "FLASH" and alt 1 "RAM". DFU 1.1, `wTransferSize` 512, upload and download supported,
   manifestation tolerant, will detach. `dfu-util` 0.11 (as root: no udev rule yet) lists it and **reads the whole
@@ -511,11 +510,27 @@ Later, if the repo goes public: a way to update the firmware without a J-Link, e
   with "unable to read DFU status after completion (LIBUSB_ERROR_IO)", harmless: the device had already left. Read
   back over SWD, the flash equals the file byte for byte. `dfu-util` warns about the missing DFU suffix (`dfu-suffix
   -a` adds one). Not tried: what the "RAM" alt is for.
-- So the feature needs only: a DFU runtime interface whose detach calls `ReinvokeISP` (the tested code is in the
-  private documentation folder, `code/rom_isp.rs`: interrupts off, NVIC cleared, USB soft disconnect, IAP 57), a udev rule for
-  `1fc9:001e`, and a `.bin` build step. The runtime interface makes the device composite: the MS OS 2.0
-  descriptors must then go into a function subset for interface 0, and `gs_usb`, cangaroo and python-can need
-  checking against the new layout.
+- **Written (5 Dec 2026), `gs-usb` builds only:** `src/dfu.rs`, a DFU runtime interface (interface 1,
+  "usb-can-fd-rs DFU", DFU 1.1; `DFU_DETACH` -> 50 ms -> `rom_isp::reinvoke_usb1_dfu`, which also holds both
+  M_CANs in reset so the adapter leaves the bus); the device is composite now (bcdDevice 1.01), with the MS OS 2.0
+  descriptors per function (interface 0 candleLight's GUID, interface 1 WinUSB with its own GUID);
+  `udev/70-usb-can-fd-rs.rules` (1d50:606f and 1fc9:001e, `uaccess`); `scripts/dfu-update.sh [cargo options]`
+  builds, makes `target/firmware.bin` and runs `dfu-util -d 1d50:606f,1fc9:001e -a 0 -D`. On the board:
+  interface 1 enumerates, `gs_usb` still binds interface 0, and **the script updates the firmware without a probe**
+  (5 Dec 2026, as the user, with the udev rule): `dfu-util` reads `appIDLE`, sends the detach, finds the ROM's
+  DFU mode, writes 94 152 bytes, sees `dfuMANIFEST` then `dfuIDLE` and ends with "Done!" (no I/O error this
+  time); the adapter comes back as 1d50:606f with `can0`/`can1`, and the flash read over SWD equals
+  `target/firmware.bin`. A second update put a different build on (`--features gs-usb-cangaroo-compat`): the driver
+  then reported the 80 MHz CAN clock, so the new image really runs. The udev rule needs a replug of a device that
+  was already plugged in. `gs_usb_test.py` 31/31 on the default build with the DFU interface, bursts unchanged.
+  Windows 10 (VM, `gs-usb-cangaroo-compat` build, 5 Dec 2026): two devices on WinUSB without a driver install
+  (the CAN interface and "usb-can-fd-rs DFU"); cangaroo finds both channels, traces and stops cleanly. Not
+  tested yet: python-can on Windows, `dfu-util` on Windows.
+- **To consider later (user, 5 Dec 2026): the DFU interface in `wscanfd` builds too.** Safe: the `wscanfd` driver
+  binds interface 0 only (`USB_DEVICE_INTERFACE_NUMBER(…, 0)`, and its probe refuses other interfaces), and DFU is
+  a separate interface, not a `wscanfd` command. Needs: `dfu::add` without the MS OS descriptors (the `wscanfd`
+  device has none), a udev rule for 04d8:0053 (not our ID: it also matches stock adapters, harmlessly), and
+  `dfu-util -d 04d8:0053,1fc9:001e` in the script.
 
 ## The USB device (`wscanfd`)
 
