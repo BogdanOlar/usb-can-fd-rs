@@ -1,7 +1,12 @@
 //! The boot ROM's In-System Programming over USB1 (UM10912 ch. 3 and 5): IAP command 57, `ReinvokeISP`.
 //!
-//! In DFU mode the ROM enumerates as `1fc9:001e` (alt 0 "FLASH", alt 1 "RAM"); `dfu-util -a 0 -D firmware.bin`
-//! writes the flash from address 0, and after the download the ROM starts the new firmware by itself.
+//! Two modes on USB1:
+//! - **DFU:** the ROM enumerates as `1fc9:001e` (alt 0 "FLASH", alt 1 "RAM"); `dfu-util -a 0 -D firmware.bin` writes
+//!   the flash from address 0, and after the download the ROM starts the new firmware by itself.
+//! - **Drive** (mass storage): `1fc9:001c` "LPC MCU IFLASH", a FAT drive labelled `CRP DISABLD` holding the flash as
+//!   `firmware.bin`. Deleting that file erases the whole flash; copying an image there (or writing over the file in
+//!   place) programs it from address 0. The new firmware starts at the next reset (replug). No driver needed on any
+//!   OS.
 
 use lpc54616_hal::pac;
 
@@ -10,13 +15,25 @@ const IAP_ENTRY: usize = 0x0300_0205;
 /// IAP command `ReinvokeISP`.
 const REINVOKE_ISP: u32 = 57;
 
-/// Leaves the firmware for the boot ROM's USB DFU mode on USB1. Doesn't return unless the ROM refuses (ISP entry
-/// from IAP disabled by ECRP or OTP; not the case on this board): then it halts.
-pub fn reinvoke_usb1_dfu() -> ! {
-    // UM10912 table 80: byte 0 0xAA selects DFU (else mass storage), byte 1 = 9 is USB1, bytes 2..6 zero, byte 7
-    // the XOR of the others.
+/// The ROM's USB ISP mode.
+#[derive(Copy, Clone, PartialEq, Eq, defmt::Format)]
+pub enum Mode {
+    /// USB DFU (`1fc9:001e`).
+    Dfu,
+    /// USB mass storage (`1fc9:001c`).
+    Drive,
+}
+
+/// Leaves the firmware for the boot ROM's USB ISP on USB1, in `mode`. Doesn't return unless the ROM refuses (ISP
+/// entry from IAP disabled by ECRP or OTP; not the case on this board): then it halts.
+pub fn reinvoke_usb1(mode: Mode) -> ! {
+    // UM10912 table 80: byte 0 0xAA selects DFU (any other value mass storage), byte 1 = 9 is USB1, bytes 2..6
+    // zero, byte 7 the XOR of the others.
     let mut param = [0u8; 8];
-    param[0] = 0xAA;
+    param[0] = match mode {
+        Mode::Dfu => 0xAA,
+        Mode::Drive => 0,
+    };
     param[1] = 9;
     param[7] = param[..7].iter().fold(0, |a, b| a ^ b);
     let command = [REINVOKE_ISP, param.as_ptr() as u32, 0, 0, 0];

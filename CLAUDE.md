@@ -50,7 +50,7 @@ In order of priority:
 | `src/gs_usb/proto.rs` | The `gs_usb` protocol: requests, replies, frames both ways, error frames. No hardware access; host tests. |
 | `src/wscanfd/mod.rs`, `proto.rs` | The `wscanfd` interface (an out-of-tree Linux driver; the protocol of the stock firmware, as far as that driver uses it). |
 | `src/leds.rs` | The four LEDs. |
-| `src/dfu.rs`, `src/rom_isp.rs` | Firmware updates over USB: a DFU runtime interface that hands over to the boot ROM's DFU mode. |
+| `src/dfu.rs`, `src/rom_isp.rs` | Firmware updates over USB: a DFU runtime interface that hands over to the boot ROM's DFU or drive mode. |
 | `src/serial_number.rs` | The serial number from the EEPROM (read-only). |
 | `src/version.rs`, `build.rs` | The version (from Cargo.toml) and `git describe` of the build. |
 | `src/prof.rs` | Profiling (feature `prof`). |
@@ -242,6 +242,15 @@ The ROM then enumerates as **1fc9:001e** (DFU 1.1, alt 0 "FLASH", alt 1 "RAM", 5
 checksum and ECRP), and the ROM starts the new image by itself. The firmware's DFU runtime interface (`src/dfu.rs`,
 interface 1, "usb-can-fd-rs DFU <version>") does `DFU_DETACH` -> LEDs -> 50 ms -> ROM. `tools/scripts/dfu-update.sh`
 finds the adapter by any of its IDs (1d50:606f, 04d8:0053, 1fc9:001e), so any build replaces any other.
+- **Drive mode:** the same IAP call with any other byte 0 starts the ROM's USB mass storage mode instead:
+  **1fc9:001c** "LPC MCU IFLASH", a FAT drive labelled `CRP DISABLD` holding the flash as `firmware.bin` (528 384
+  bytes: the flash and 4 KB of zeros). Deleting the file erases the whole flash; copying an image there writes it
+  from address 0 (zero-padded to 512 bytes); writing over the file in place works too. The new image starts at the
+  next power-up (replug). No driver needed on Linux, Windows or macOS. If the flash is erased and the adapter
+  unplugged before an image is written, the ROM no longer offers USB: recovery needs SWD.
+  Our firmware enters it on a vendor request to the DFU interface: `bmRequestType` 0x41, `bRequest` 1
+  (`dfu::ENTER_DRIVE`), `wValue` 0, `wIndex` 1, no data (`dfu-util` can't send it). The stock firmware has its own
+  command for the same mode (0x8006); it's unreliable there (sometimes the adapter hangs in the ROM: replug, retry).
 - `embassy-usb` panics if a string descriptor doesn't fit the control buffer: it's 128 bytes in both builds, checked
   at compile time against `dfu::CONTROL_BUF_MIN`.
 - `embassy-usb` allows 4 handlers per device: `gs-usb` uses 3 (control, DFU, LED state), `wscanfd` 2.

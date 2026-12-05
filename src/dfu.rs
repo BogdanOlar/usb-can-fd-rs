@@ -2,6 +2,10 @@
 //! the firmware hands over to the boot ROM's DFU mode ([`rom_isp`](crate::rom_isp)), where `dfu-util` writes the
 //! new image; the ROM then starts it.
 //!
+//! The same interface takes one vendor request, [`ENTER_DRIVE`]: the firmware then hands over to the ROM's drive
+//! mode (USB mass storage), where an image is written by copying a file. That works on every OS without a driver
+//! (Windows has none for the ROM's DFU mode). `dfu-util` can't send it; any libusb tool can.
+//!
 //! `dfu-util -d 1d50:606f,1fc9:001e -a 0 -D firmware.bin` (`04d8:0053` for `wscanfd` builds): the first ID is this
 //! device (runtime), the second the ROM's DFU mode. In both builds it's interface 1: the host drivers (`gs_usb`,
 //! `wscanfd`) bind interface 0 only.
@@ -35,6 +39,9 @@ const DFU_GETSTATE: u8 = 5;
 /// The runtime state: application idle.
 const APP_IDLE: u8 = 0;
 
+/// Vendor request (OUT, to this interface, `wValue` 0, no data): hand over to the boot ROM's drive mode.
+pub const ENTER_DRIVE: u8 = 1;
+
 /// DFU functional descriptor (DFU 1.1, table 4.2): type, and its attributes, which describe the DFU mode (the
 /// ROM's): download, upload, manifestation tolerant, detaches by itself.
 const DFU_FUNCTIONAL: u8 = 0x21;
@@ -48,7 +55,7 @@ const TRANSFER_SIZE: u16 = 512;
 const DETACH_DELAY: Duration = Duration::from_millis(50);
 const _: () = core::assert!(DETACH_DELAY.as_ticks() >= 2 * leds::TICK.as_ticks());
 
-static DETACH: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+static DETACH: Signal<CriticalSectionRawMutex, rom_isp::Mode> = Signal::new();
 
 /// Adds the DFU runtime interface (a function of its own) and starts the task that detaches. With `winusb`, the
 /// function gets MS OS 2.0 descriptors (WinUSB and its own GUID): the device must have the descriptor set
@@ -77,11 +84,11 @@ pub fn add<'d, D: Driver<'d>>(spawner: Spawner, builder: &mut Builder<'d, D>, wi
 
 #[embassy_executor::task]
 async fn detach_task() -> ! {
-    DETACH.wait().await;
+    let mode = DETACH.wait().await;
     leds::detach();
     Timer::after(DETACH_DELAY).await;
-    info!("DFU: detach, to the boot ROM's DFU mode");
-    rom_isp::reinvoke_usb1_dfu()
+    info!("DFU: detach, to the boot ROM's {} mode", mode);
+    rom_isp::reinvoke_usb1(mode)
 }
 
 struct Dfu {
@@ -90,29 +97,37 @@ struct Dfu {
 }
 
 impl Dfu {
-    fn ours(&self, req: &Request) -> bool {
-        req.request_type == RequestType::Class
-            && req.recipient == Recipient::Interface
-            && req.index == u8::from(self.iface) as u16
+    /// A request to this interface of type `t`.
+    fn ours(&self, req: &Request, t: RequestType) -> bool {
+        req.request_type == t && req.recipient == Recipient::Interface && req.index == u8::from(self.iface) as u16
     }
 }
 
 impl Handler for Dfu {
-    fn control_out(&mut self, req: Request, _data: &[u8]) -> Option<OutResponse> {
-        if !self.ours(&req) {
-            return None;
+    fn control_out(&mut self, req: Request, data: &[u8]) -> Option<OutResponse> {
+        if self.ours(&req, RequestType::Class) {
+            return Some(match req.request {
+                DFU_DETACH => {
+                    DETACH.signal(rom_isp::Mode::Dfu);
+                    OutResponse::Accepted
+                }
+                _ => OutResponse::Rejected,
+            });
         }
-        Some(match req.request {
-            DFU_DETACH => {
-                DETACH.signal(());
-                OutResponse::Accepted
-            }
-            _ => OutResponse::Rejected,
-        })
+        if self.ours(&req, RequestType::Vendor) {
+            return Some(match (req.request, req.value, data.len()) {
+                (ENTER_DRIVE, 0, 0) => {
+                    DETACH.signal(rom_isp::Mode::Drive);
+                    OutResponse::Accepted
+                }
+                _ => OutResponse::Rejected,
+            });
+        }
+        None
     }
 
     fn control_in<'a>(&'a mut self, req: Request, buf: &'a mut [u8]) -> Option<InResponse<'a>> {
-        if !self.ours(&req) {
+        if !self.ours(&req, RequestType::Class) {
             return None;
         }
         Some(match req.request {
