@@ -178,7 +178,17 @@ host software that ignores the bit, and control transfers such as the 20-byte bi
 
 ### cangaroo
 
-cangaroo's CandleAPI backend takes bit timings from built-in tables per CAN clock (16, 48, 80, 125, 160, 170 MHz in
+**On Linux, cangaroo doesn't talk to the device:** its CandleAPI backend is built for Windows only
+(`src.pro`: `win32:include(…CandleApiDriver.pri)`); on Linux it uses SocketCAN, so the default build works, the kernel
+computes the bit timings, and `GET_STATE` comes from the driver. Its interfaces must be up: either its "Configured by
+OS" box is unticked per channel (it's ticked by default when not run as root; cangaroo then runs `ip link` through
+`pkexec` at start), or the user brings them up. With the box ticked and the interface down, every send fails with
+"Network is down" (seen 5 Dec 2026). Its choices at 60 MHz, through the kernel's `can_calc_bittiming` with our
+limits: every nominal rate (10k..1M) at every sample point it offers (50..87.5 %); data 500k..5M (5M lands at 75 %
+instead of 80 %); **8M fails** (6.2 % bit rate error, over the kernel's 5 %). Checked on the board: 500k at 87.5 %.
+The README lists the settings for users.
+
+**On Windows**, cangaroo's CandleAPI backend takes bit timings from built-in tables per CAN clock (16, 48, 80, 125, 160, 170 MHz in
 the maintained fork) and never enables its custom bit rate options for these devices: at 60 MHz it lists no bit
 rates. Hence `gs-usb-cangaroo-compat` (80 MHz CAN clock from a 160 MHz CPU, ~11 % less CPU; cangaroo's 80 MHz
 timings are all within our limits). cangaroo 0.7.2 also crashes when a trace is stopped: its GUI thread polls

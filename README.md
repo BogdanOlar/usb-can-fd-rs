@@ -106,6 +106,9 @@ adapter had already started the new firmware.
 
 Channel 0 (`can0`, if no other CAN interface exists) is the port labelled CAN1 on the case, channel 1 is CAN2.
 
+Linux creates `can0` and `can1` **down, with no bit rate**, every time the adapter is plugged in. Nothing can be sent
+or received until an interface is up: tools that don't configure interfaces themselves report "Network is down".
+
 ```sh
 # Classic CAN at 1 Mbit/s; or CAN FD, 1 Mbit/s nominal and 5 Mbit/s data phase:
 sudo ip link set can0 up type can bitrate 1000000
@@ -115,7 +118,30 @@ sudo ip link set can0 up type can bitrate 1000000 dbitrate 5000000 fd on
 candump -e any,0:0,#FFFFFFFF
 ```
 
-The CAN clock is 60 MHz, and Linux computes the bit timing for the bit rate you ask for.
+The CAN clock is 60 MHz, and Linux computes the bit timing for the bit rate you ask for (any rate it can reach
+within 5 %; up to 1 Mbit/s nominal and 5 Mbit/s in the data phase are tested). Add `sample-point 0.875` (and
+`dsample-point 0.8`) to choose the sample points.
+
+To bring the interfaces up by themselves at every plug, use systemd-networkd, e.g.
+`/etc/systemd/network/80-usb-can-fd-rs.network`:
+
+```ini
+[Match]
+Driver=gs_usb
+
+[CAN]
+BitRate=1M
+SamplePoint=87.5%
+# For CAN FD:
+# DataBitRate=5M
+# DataSamplePoint=80%
+# FDMode=yes
+```
+
+Then `sudo systemctl enable --now systemd-networkd` (it leaves other interfaces alone when they have no
+`.network` file; NetworkManager ignores CAN interfaces). `Driver=gs_usb` matches every `gs_usb` adapter; to set
+only this one, match its serial number instead, e.g. `Property=ID_SERIAL_SHORT=<serial>` (`udevadm info
+/sys/class/net/can0` shows it).
 
 ## LEDs
 
@@ -130,16 +156,51 @@ blink blue and red, to find which adapter and port an interface is.
 
 ## cangaroo
 
-cangaroo picks bit timings from built-in tables, one per CAN clock, and has none for 60 MHz: it lists no bit rates
-for this adapter. The feature `gs-usb-cangaroo-compat` runs the CPU at 160 MHz instead of 180 MHz (about 11 % less
-CPU time), for an 80 MHz CAN clock that cangaroo knows:
+[cangaroo](https://github.com/Schildkroet/CANgaroo) works with this adapter on Linux with the default build, and on
+Windows with a build of its own.
+
+### On Linux
+
+cangaroo uses the SocketCAN interfaces (`can0`, `can1`), so the default build works. In **Measurement Setup**, for
+each channel, either:
+
+- **untick "Configured by OS"** (ticked by default when cangaroo doesn't run as root) and pick the bit rates there:
+  cangaroo then configures the interface when the measurement starts, after asking for your password (`pkexec`); or
+- leave it ticked and bring the interfaces up yourself (see [Using it on Linux](#using-it-on-linux)). With the box
+  ticked and the interface down, every frame fails with "Network is down".
+
+Settings that work (**CAN Config** of each channel):
+
+| | Choices that work |
+|---|---|
+| Bitrate | 10k, 20k, 50k, 83.333k, 100k, 125k, 250k, 500k, 800k, 1M |
+| Sample point | 50 %, 62.5 %, 75 %, 87.5 % (at 800k and 1M the nearest reachable, e.g. 86.6 % for 87.5 %) |
+| CAN FD data bitrate | 500k, 1M, 2M, 4M, 5M, at least the bitrate (5M runs at a 75 % sample point) |
+
+**Not 8M** in the data phase: a 60 MHz clock can't make 8 Mbit/s, so `ip` refuses it and cangaroo logs "ip link
+configuration failed, interface left down". Both ports of a bus need the same settings, and a frame only goes out
+when another node is up to ACK it (with the two ports wired together: both channels in the measurement).
+
+### On Windows
+
+cangaroo's CandleAPI driver picks bit timings from built-in tables, one per CAN clock, and has none for 60 MHz: it
+lists no bit rates for this adapter. The feature `gs-usb-cangaroo-compat` runs the CPU at 160 MHz instead of 180 MHz
+(about 11 % less CPU time), for an 80 MHz CAN clock that cangaroo knows:
 
 ```sh
 scripts/dfu-update.sh --features gs-usb-cangaroo-compat
 ```
 
-That build also leaves out the `GET_STATE` request, which crashes cangaroo 0.7.2 when a trace is stopped. As a
-result, `ip -details -statistics` shows no error counters with this build (error frames still carry them).
+That build also leaves out the `GET_STATE` request: cangaroo 0.7.2 polls it while closing the device and crashes
+when a trace is stopped. As a result, `ip -details -statistics` on Linux shows no error counters with this build
+(error frames still carry them). On Linux, use the default build.
+
+Settings that work (**CAN Config** of each channel; the sample points come from cangaroo's table):
+
+| | Choices that work |
+|---|---|
+| Bitrate | 10k, 20k, 50k, 100k, 125k, 250k, 500k, 800k, 1M (87 % or 87.5 %). Ignore the entries above 1M: classic CAN stops at 1 Mbit/s |
+| CAN FD data bitrate | 1M, 2M, 4M, 5M (80 %, 81.25 % at 5M), at least the bitrate. 8M is offered and within the controller's limits, but untested |
 
 ## Builds
 
@@ -148,7 +209,7 @@ One host interface per build, chosen by a cargo feature:
 | Feature | Host side |
 |---|---|
 | `gs-usb` (default) | `gs_usb`, USB ID `1d50:606f` |
-| `gs-usb-cangaroo-compat` | `gs-usb` for cangaroo (see above) |
+| `gs-usb-cangaroo-compat` | `gs-usb` for cangaroo on Windows (see above) |
 | `wscanfd` | an out-of-tree Linux driver, `wscanfd`; USB ID `04d8:0053`. Build with `--no-default-features --features wscanfd` |
 | `prof` (with any of the above) | logs CPU time per task and interrupt once a second, for development |
 
