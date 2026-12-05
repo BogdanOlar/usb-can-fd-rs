@@ -2,7 +2,7 @@
 //! Waveshare. The host interface is chosen at build time: the
 //! `gs-usb` feature (default; `gs-usb-cangaroo-compat` is `gs-usb` made to work with cangaroo) or `wscanfd`.
 //!
-//! 180 MHz from the 12 MHz crystal (160 MHz with `gs-usb-cangaroo-compat`), PWR LED on, the serial number from the
+//! 180 MHz from the 12 MHz crystal (160 MHz with `gs-usb-cangaroo-compat`), the LEDs (`leds`), the serial number from the
 //! EEPROM, one task per CAN channel (`can_chan`), and the host interface. See `CLAUDE.md` for the state of things.
 
 #![no_std]
@@ -19,6 +19,7 @@ mod can_chan;
 mod dfu;
 #[cfg(feature = "gs-usb")]
 mod gs_usb;
+mod leds;
 #[cfg(feature = "prof")]
 mod prof;
 mod rom_isp;
@@ -88,20 +89,15 @@ async fn main(spawner: Spawner) {
         version::GIT
     );
 
-    // PWR red: PIO1_12 high with the other LED-matrix lines low (see CLAUDE.md, "LEDs"). Kept for the program's life.
-    let pwr = Output::new(p.PIO1_12, Level::High);
-    let aux = [
-        Output::new(p.PIO1_22, Level::Low),
-        Output::new(p.PIO1_24, Level::Low),
-        Output::new(p.PIO0_8, Level::Low),
-        Output::new(p.PIO0_7, Level::Low),
-        Output::new(p.PIO1_5, Level::Low),
-        Output::new(p.PIO1_6, Level::Low),
-        Output::new(p.PIO1_23, Level::Low),
-        Output::new(p.PIO1_26, Level::Low),
-        Output::new(p.PIO1_29, Level::Low),
-    ];
-    core::mem::forget((pwr, aux));
+    // Each LED: red pin (high = red), blue pin (high = blue).
+    let board_leds = leds::Leds {
+        pwr: leds::Led::new(p.PIO1_12, p.PIO1_26),
+        can: [leds::Led::new(p.PIO1_24, p.PIO0_7), leds::Led::new(p.PIO0_8, p.PIO1_29)],
+        sys: leds::Led::new(p.PIO1_22, p.PIO1_23),
+    };
+    spawner.spawn(leds::task(board_leds).unwrap());
+    // Outputs driven low by the stock firmware too (not LEDs; their use is unknown). Kept for the program's life.
+    core::mem::forget((Output::new(p.PIO1_5, Level::Low), Output::new(p.PIO1_6, Level::Low)));
 
     #[cfg(feature = "prof")]
     prof::start(spawner);

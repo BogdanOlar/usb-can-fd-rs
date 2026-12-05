@@ -72,6 +72,9 @@ pub fn start(spawner: Spawner, driver: UsbDriver, serial: [u8; serial_number::LE
     let can2_in = alt.endpoint_bulk_in(Some(EndpointAddress::from_parts(3, Direction::In)), MPS);
     drop(function);
 
+    // The SYS LED follows the device's state.
+    crate::leds::add_usb_handler(&mut builder);
+
     // Interface 1: firmware updates through the boot ROM's DFU mode (not part of the `wscanfd` protocol; its driver
     // binds interface 0 only). No MS OS descriptors: this device has none.
     crate::dfu::add(spawner, &mut builder, false);

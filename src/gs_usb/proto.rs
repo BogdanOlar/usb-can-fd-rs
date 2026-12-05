@@ -45,6 +45,8 @@ pub enum Request {
     DeviceConfig = 5,
     /// IN, 4 bytes: the device's microsecond clock.
     Timestamp = 6,
+    /// OUT, 4 bytes: blink the channel's LED or stop ([`parse_identify`]). `wValue` = channel.
+    Identify = 7,
     /// OUT, 20 bytes: the data phase bit timing ([`BitTiming`]). `wValue` = channel.
     DataBitTiming = 10,
     /// IN, 72 bytes: [`Request::BtConst`] plus the data phase limits ([`bt_const_ext_reply`]). `wValue` = channel.
@@ -63,6 +65,7 @@ impl Request {
             4 => Self::BtConst,
             5 => Self::DeviceConfig,
             6 => Self::Timestamp,
+            7 => Self::Identify,
             10 => Self::DataBitTiming,
             11 => Self::BtConstExt,
             14 => Self::GetState,
@@ -77,6 +80,8 @@ pub mod feature {
     pub const LOOP_BACK: u32 = 1 << 1;
     pub const ONE_SHOT: u32 = 1 << 3;
     pub const HW_TIMESTAMP: u32 = 1 << 4;
+    /// `IDENTIFY` ([`super::Request::Identify`]); the driver keeps it only with `sw_version` > 1.
+    pub const IDENTIFY: u32 = 1 << 5;
     pub const FD: u32 = 1 << 8;
     /// The host adds one byte to each frame it sends, so that no frame's length triggers erratum USB.15.
     pub const REQ_USB_QUIRK_LPC546XX: u32 = 1 << 9;
@@ -318,6 +323,18 @@ pub fn parse_mode(p: &[u8]) -> Option<Mode> {
     match le32(p, 0) {
         0 => Some(Mode::Reset),
         1 => Some(Mode::Start(ModeFlags(le32(p, 4)))),
+        _ => None,
+    }
+}
+
+/// Parses an `IDENTIFY` payload (4 bytes: 0 = off, 1 = on). `None` if malformed.
+pub fn parse_identify(p: &[u8]) -> Option<bool> {
+    if p.len() != 4 {
+        return None;
+    }
+    match le32(p, 0) {
+        0 => Some(false),
+        1 => Some(true),
         _ => None,
     }
 }
@@ -885,6 +902,7 @@ mod tests {
             (4, Request::BtConst),
             (5, Request::DeviceConfig),
             (6, Request::Timestamp),
+            (7, Request::Identify),
             (10, Request::DataBitTiming),
             (11, Request::BtConstExt),
             (14, Request::GetState),
@@ -892,10 +910,19 @@ mod tests {
             assert_eq!(Request::from_u8(b), Some(r));
             assert_eq!(r as u8, b);
         }
-        // BERR, IDENTIFY, user ID, termination: not answered.
-        for b in [3, 7, 8, 9, 12, 13, 15, 32, 255] {
+        // BERR, user ID, termination: not answered.
+        for b in [3, 8, 9, 12, 13, 15, 32, 255] {
             assert_eq!(Request::from_u8(b), None);
         }
+    }
+
+    #[test]
+    fn identify() {
+        // As the driver sends it: `struct gs_identify_mode { __le32 mode; }`, GS_CAN_IDENTIFY_OFF 0, _ON 1.
+        assert_eq!(parse_identify(&1u32.to_le_bytes()), Some(true));
+        assert_eq!(parse_identify(&0u32.to_le_bytes()), Some(false));
+        assert_eq!(parse_identify(&2u32.to_le_bytes()), None);
+        assert_eq!(parse_identify(&[1, 0, 0]), None);
     }
 
     #[test]

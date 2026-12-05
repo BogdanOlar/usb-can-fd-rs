@@ -28,12 +28,12 @@ use lpc54616_hal::{peripherals, usb};
 use static_cell::{ConstStaticCell, StaticCell};
 
 use crate::can_chan::{self, CHANNELS, Ctrl, DropReason, Event, Timestamp, TxRequest};
-use crate::serial_number;
+use crate::{leds, serial_number};
 
 /// Bulk max packet size (high speed).
 const MPS: u16 = 512;
 
-/// `DEVICE_CONFIG`'s software version. The driver keeps the identify feature only above 1 (not reported anyway).
+/// `DEVICE_CONFIG`'s software version. The driver keeps the identify feature only above 1.
 const SW_VERSION: u32 = 2;
 /// `DEVICE_CONFIG`'s hardware version.
 const HW_VERSION: u32 = 1;
@@ -44,12 +44,13 @@ const MSOS_VENDOR_CODE: u8 = 0x20;
 /// candleLight's device interface GUID: `candle_api` (cangaroo on Windows) looks for devices by it.
 const DEVICE_INTERFACE_GUID: &str = "{c15b4308-04d3-11e6-b3ea-6057189e6443}";
 
-/// The features reported in `BT_CONST`. Not reported: triple sampling (the M_CAN has none), identify (the LEDs
-/// aren't understood yet), user ID, termination (switches on the board), packet padding.
+/// The features reported in `BT_CONST`. Not reported: triple sampling (the M_CAN has none), user ID, termination
+/// (switches on the board), packet padding.
 const FEATURES: u32 = proto::feature::LISTEN_ONLY
     | proto::feature::LOOP_BACK
     | proto::feature::ONE_SHOT
     | proto::feature::HW_TIMESTAMP
+    | proto::feature::IDENTIFY
     | proto::feature::FD
     | proto::feature::REQ_USB_QUIRK_LPC546XX
     | proto::feature::BT_CONST_EXT
@@ -149,6 +150,9 @@ pub fn start(spawner: Spawner, driver: UsbDriver, serial: [u8; serial_number::LE
     drop(function);
     builder.handler(HANDLER.init(Control::new()));
 
+    // The SYS LED follows the device's state.
+    crate::leds::add_usb_handler(&mut builder);
+
     // Interface 1: firmware updates through the boot ROM's DFU mode.
     crate::dfu::add(spawner, &mut builder, true);
     let device = builder.build();
@@ -197,6 +201,7 @@ impl Control {
 
     /// Takes both channels off the bus (the host is gone or starts over).
     fn reset_all(&mut self) {
+        leds::identify_off_all();
         for (i, chan) in CHANNELS.iter().enumerate() {
             TIMESTAMPS[i].store(false, Ordering::Relaxed);
             if !chan.post(Ctrl::Reset) {
@@ -358,6 +363,17 @@ impl Handler for Control {
                     }
                 }
             }
+            (Some(proto::Request::Identify), Some(ch)) => match proto::parse_identify(data) {
+                Some(on) => {
+                    info!("gs_usb: CAN{}: identify {}", ch + 1, on);
+                    leds::identify(ch, on);
+                    OutResponse::Accepted
+                }
+                None => {
+                    warn!("gs_usb: CAN{}: bad identify {=[u8]:02x}", ch + 1, data);
+                    OutResponse::Rejected
+                }
+            },
             (Some(proto::Request::Mode), Some(ch)) => match proto::parse_mode(data) {
                 Some(m) => self.mode(ch, m),
                 None => {

@@ -59,7 +59,7 @@ These come from the `gs_usb` protocol and the Linux driver, which this firmware 
 - An error frame can't say whether a protocol error happened in the nominal or the data phase.
 - Internal loopback (`loopback on` with `listen-only on`) is offered, but Linux refuses to send on a listen-only
   interface; external loopback (`loopback on` alone) works.
-- Not done yet: the status LEDs (only PWR is lit), hardware filters, timestamps taken by the CAN controller
+- Not done yet: hardware filters, timestamps taken by the CAN controller
   (they're taken when the firmware reads the frame, so they jitter by tens of microseconds).
 
 ## Installing
@@ -116,6 +116,17 @@ candump -e any,0:0,#FFFFFFFF
 ```
 
 The CAN clock is 60 MHz, and Linux computes the bit timing for the bit rate you ask for.
+
+## LEDs
+
+| LED | Shows |
+|---|---|
+| PWR | red: the firmware runs |
+| SYS | blue: connected to a USB host; off: not connected, or the host sleeps; red: a firmware update is starting |
+| CAN1, CAN2 | the channel: off when it's down; blue when it's up and the bus is fine, briefly off for each frame sent or received; a short red flash for a problem (a frame dropped, an error on the bus, received frames lost); red when the controller is error warning or error passive; red blinking when it's bus-off |
+
+At power-up all four light blue, then red, for a quarter of a second each. `ethtool -p can0` makes the channel's LED
+blink blue and red, to find which adapter and port an interface is.
 
 ## cangaroo
 

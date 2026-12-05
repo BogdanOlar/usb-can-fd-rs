@@ -17,7 +17,7 @@ use embassy_usb::types::{InterfaceNumber, StringIndex};
 use embassy_usb::{Builder, Handler, msos};
 use static_cell::StaticCell;
 
-use crate::rom_isp;
+use crate::{leds, rom_isp};
 
 /// The interface's name, with the running firmware's version and commit (`dfu-util -l`, `lsusb -v`).
 const NAME: &str = concat!("usb-can-fd-rs DFU ", crate::version_string!());
@@ -44,7 +44,9 @@ const DETACH_TIMEOUT_MS: u16 = 1000;
 /// The ROM's DFU transfer size.
 const TRANSFER_SIZE: u16 = 512;
 /// The time the control transfer's status stage gets before the ROM takes over the USB controller.
+/// Also long enough for the LEDs to show the update ([`leds::detach`]).
 const DETACH_DELAY: Duration = Duration::from_millis(50);
+const _: () = core::assert!(DETACH_DELAY.as_ticks() >= 2 * leds::TICK.as_ticks());
 
 static DETACH: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
@@ -76,6 +78,7 @@ pub fn add<'d, D: Driver<'d>>(spawner: Spawner, builder: &mut Builder<'d, D>, wi
 #[embassy_executor::task]
 async fn detach_task() -> ! {
     DETACH.wait().await;
+    leds::detach();
     Timer::after(DETACH_DELAY).await;
     info!("DFU: detach, to the boot ROM's DFU mode");
     rom_isp::reinvoke_usb1_dfu()

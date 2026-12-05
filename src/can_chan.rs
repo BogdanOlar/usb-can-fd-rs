@@ -25,7 +25,7 @@
 
 use core::cell::Cell;
 use core::future::poll_fn;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use core::task::Poll;
 
 use defmt::{debug, info, warn};
@@ -266,6 +266,10 @@ pub struct Chan {
     pub events: Channel<Mutex, Event, EVENT_QUEUE>,
     lost: AtomicU32,
     bus: BlockingMutex<Mutex, Cell<BusStatus>>,
+    /// For the LED ([`crate::leds`]): a frame received or sent since the LED last looked.
+    activity: AtomicBool,
+    /// For the LED: a problem since the LED last looked (a frame dropped, protocol errors, received frames lost).
+    trouble: AtomicBool,
 }
 
 impl Chan {
@@ -281,6 +285,8 @@ impl Chan {
                 tec: 0,
                 rec: 0,
             })),
+            activity: AtomicBool::new(false),
+            trouble: AtomicBool::new(false),
         }
     }
 
@@ -314,6 +320,27 @@ impl Chan {
 
     fn count_lost(&self) {
         self.lost.fetch_add(1, Ordering::Relaxed);
+        self.mark_trouble();
+    }
+
+    /// A frame was received or sent (for the LED). One store: cheap enough for every frame.
+    pub fn mark_activity(&self) {
+        self.activity.store(true, Ordering::Relaxed);
+    }
+
+    /// Something went wrong (for the LED).
+    pub fn mark_trouble(&self) {
+        self.trouble.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether [`mark_activity`](Self::mark_activity) was called since the last call.
+    pub fn take_activity(&self) -> bool {
+        self.activity.swap(false, Ordering::Relaxed)
+    }
+
+    /// Whether [`mark_trouble`](Self::mark_trouble) was called since the last call.
+    pub fn take_trouble(&self) -> bool {
+        self.trouble.swap(false, Ordering::Relaxed)
     }
 
     /// Queues an event if more than [`EVENT_RESERVE`] is free; `false` if not.
@@ -522,7 +549,11 @@ impl Bus {
             debug!("CAN{}: RX FIFO overrun", name);
         }
         let (nominal, data) = (errors.nominal_phase(), errors.data_phase());
-        if config.bus_errors && !(nominal.is_empty() && data.is_empty()) {
+        let protocol_errors = !(nominal.is_empty() && data.is_empty());
+        if protocol_errors {
+            chan.mark_trouble();
+        }
+        if config.bus_errors && protocol_errors {
             // Dropped when the queue is short of room: error storms mustn't push out frames.
             let counters = props.error_counters();
             chan.push(Event::BusError {
@@ -665,6 +696,7 @@ async fn run_bus<T: can::Instance>(
                     }
                     Err(e) => {
                         warn!("CAN{}: frame refused: {}", name, e);
+                        chan.mark_trouble();
                         if let Some(tag) = req.tag {
                             // Not sendable with this configuration: report it rather than leave the host waiting.
                             chan.push_reserved(Event::Dropped {
@@ -681,6 +713,7 @@ async fn run_bus<T: can::Instance>(
 
             Either4::Third(Either::First(envelope)) => {
                 st.rx = st.rx.wrapping_add(1);
+                chan.mark_activity();
                 let ev = Event::Rx {
                     frame: envelope.frame,
                     ts: Timestamp::now(),
@@ -719,6 +752,7 @@ async fn run_bus<T: can::Instance>(
                     }
                 }
                 in_flight.trim();
+                chan.mark_activity();
                 progress = now;
                 if in_flight.is_empty() {
                     bus.cancelled = None;
@@ -732,6 +766,7 @@ async fn run_bus<T: can::Instance>(
                 in_flight.trim();
                 let reason = bus.cancelled.unwrap_or(DropReason::Failed);
                 debug!("CAN{}: frame dropped ({})", name, reason);
+                chan.mark_trouble();
                 if let Some(tag) = f.tag {
                     chan.push_reserved(Event::Dropped {
                         sent: f.sent,

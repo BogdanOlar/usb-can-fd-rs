@@ -212,7 +212,9 @@ M_CAN user manual (v3.3.1, same NBTP/DBTP layout as this chip's 3.2.1; checked 5
   option.
 - **Loopback:** reported (decided 5 Dec 2026), as candleLight: `loopback on` = external loopback (frames also go
   out on the bus), with `listen-only on` too = internal loopback (nothing on the bus).
-- Not reported: triple sampling (the M_CAN has none), identify (the LEDs aren't understood yet, milestone 7),
+- `IDENTIFY` (bit 5): reported since milestone 7 (5 Dec 2026): request 7, `wValue` = channel, 4 bytes, 1 = on,
+  0 = off (`ethtool -p canN`); the channel's LED blinks blue and red, 100 ms each, as candleLight.
+- Not reported: triple sampling (the M_CAN has none),
   termination (manual switches on this board), user ID, packet padding.
 
 **What carries over from `can_chan`, and what changes there** (shared with `wscanfd`, which must keep working):
@@ -399,8 +401,13 @@ milestone 5 in every burst case, at the bus limit (see "Performance", "Through `
 an unACKed frame); `wscanfd` counts those frames as `tx_errors` after its 3 s echo timeout instead of as sent.
 
 Code:
-- `src/main.rs`: 180 MHz (`CORE_HZ`; 160 MHz with `gs-usb-cangaroo-compat`), the PWR LED, the serial number, one
+- `src/main.rs`: 180 MHz (`CORE_HZ`; 160 MHz with `gs-usb-cangaroo-compat`), the LED task, the serial number, one
   task per CAN channel, then the host interface.
+- `src/leds.rs`: the four LEDs (milestone 7; what each shows is in the module docs and in "The HAL calls…",
+  LEDs). A task every 25 ms reads each channel's `bus_status()` and two flags the channel task sets
+  (`Chan::mark_activity`, `Chan::mark_trouble`: one store per frame); SYS follows the USB device state (a
+  `Handler` in both builds); `leds::detach()` before the DFU hand-over; `leds::identify()` for `gs_usb`'s
+  `IDENTIFY`.
 - `src/version.rs` and `build.rs`: the version (Cargo.toml), `git describe --always --dirty` of the build, and
   the bcdDevice made from them (see "Decisions", Version).
 - `src/serial_number.rs`: reads it with the HAL's read-only `eeprom` driver (page 2, each word's bytes reversed).
@@ -486,7 +493,13 @@ Size (4 Dec, `opt-level = "s"`): 50 KB of flash, 40 KB of RAM.
 6. **`gs-usb` interface (the target):** both channels, CAN FD, echo, error frames, bus-error reporting, state,
    timestamps (goal 2), and at least the throughput reached with `wscanfd`. `gs-usb` is already the default
    feature (5 Dec 2026). Done 5 Dec 2026.
-7. The LEDs.
+7. **The LEDs.** Written 5 Dec 2026 (`src/leds.rs`). The behaviour is a first proposal, to review with the user.
+   Checked on the board (5 Dec 2026): `ethtool -p can0 5` (identify), CAN1 blue on `ip link … up`, an unACKed
+   frame: red flashes (ACK errors while error active), then steady red (error passive, TEC 128, as it stays until
+   frames are ACKed); `scripts/dfu-update.sh`: PWR and SYS stay red while the ROM's DFU mode writes (the ROM leaves
+   these pins alone), then the new firmware shows PWR red, SYS blue. Not checked yet: the lamp test seen on purpose,
+   traffic flicker, back to blue after ACKed frames, the bus-off blink, SYS on USB suspend, and that the benchmark
+   doesn't move (`gs_usb_test.py bench`).
 
 Later, if the repo goes public: a way to update the firmware without a J-Link, e.g. our own USB DFU mode.
 - `README.md` (committed 5 Dec 2026) is a first version. **Before publishing, rework its "Installing" section**
@@ -829,8 +842,24 @@ task, and the data is copied once. Levers if it isn't enough:
   stuff, form, ACK, bit 0, bit 1, CRC), `rx_overrun()`, `tx_event_lost()` and `state_changed()`.
 - **Channels and pins:** the case's "CAN1" is M_CAN0 (TX PIO1_2, RX PIO1_3) and "CAN2" is M_CAN1 (TX PIO0_1, RX
   PIO0_0). The protocol's channels 0 and 1 follow the case's numbering.
-- **LEDs:** PWR red is PIO1_12 high with PIO1_22, PIO1_24, PIO0_8, PIO0_7, PIO1_5, PIO1_6, PIO1_23, PIO1_26 and
-  PIO1_29 low. The rest of the LED matrix isn't understood yet (`hardware.md`, "LED pins").
+- **LEDs** (user's probing, 5 Dec 2026; matches the stock firmware's LED driver in `hardware.md`): each is a red and
+  a blue LED in anti-parallel between two GPIOs. A high and B low = red, A low and B high = blue, both low = off.
+
+  | LED | Pin A (high = red) | Pin B (high = blue) |
+  |---|---|---|
+  | PWR | PIO1_12 (62, R16) | PIO1_26 (63) |
+  | CAN1 | PIO1_24 (57, R14) | PIO0_7 (61) |
+  | CAN2 | PIO0_8 (64, R17) | PIO1_29 (81) |
+  | SYS (case label; "STA" in older notes) | PIO1_22 (43, R15) | PIO1_23 (46) |
+
+  PIO1_5 and PIO1_6 are plain outputs the stock firmware drives low (not LEDs, use unknown): kept low. PIO0_8 is also
+  SWO, so CAN2's LED rules out SWO trace.
+
+  What they show (`src/leds.rs`, first proposal, 5 Dec 2026): lamp test at start (all blue, then all red, 250 ms
+  each); PWR red; SYS off until the USB device is configured, then blue (off while suspended), red during the DFU
+  hand-over; CAN1/CAN2 off while the channel isn't on the bus, blue when error active (off for 50 ms on traffic, at
+  most ~10 times a second), a 100 ms red flash on a problem (frame dropped, protocol error, received frames lost),
+  red for error warning/passive, red blinking at 4 Hz for bus-off, blue/red for identify.
 
 ## Timestamps
 
