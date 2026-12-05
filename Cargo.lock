@@ -590,10 +590,11 @@ dependencies = [
 [[package]]
 name = "lpc54616-pac"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe5f2df9194e0192eeee664147ac25cdf0eff3ccd6fa2c3a771ce8681b9bf6ec"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",
- "critical-section",
  "defmt",
 ]
 
