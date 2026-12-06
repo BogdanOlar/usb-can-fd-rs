@@ -194,7 +194,7 @@ info: done: the adapter runs usb-can-fd-rs, gs-usb build, version 1.0.0, serial 
 The `install` command will also have created a new `.bin` file containing the original firmware which was on the adapter prior to the update: `firmware-backup-USBCANFDxxxxxxxxxxxx.bin`, where the `xx` part is the manufacturer-assigned serial number of your adapter.
 
 > [!CAUTION]
-> **Please save the firmware-backup `.bin` file!** it's the only way back to the original firmware!
+> **Please save the `firmware-backup-USBCANFD<SN>.bin` file!** it's the only way back to the original firmware!
 
 ```powershell
 PS C:\Users\Test\Downloads\usb-can-fd-files> dir
