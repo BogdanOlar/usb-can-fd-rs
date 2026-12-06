@@ -51,7 +51,7 @@ static IDENTIFY: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(fals
 static USB_CONFIGURED: AtomicBool = AtomicBool::new(false);
 /// The USB bus is suspended (the host sleeps).
 static USB_SUSPENDED: AtomicBool = AtomicBool::new(false);
-/// Handing over to the boot ROM's DFU mode.
+/// Handing over to the boot ROM for an update (its DFU or drive mode).
 static DETACHING: AtomicBool = AtomicBool::new(false);
 
 /// Turns channel `ch`'s identify blinking on or off.
