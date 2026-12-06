@@ -140,9 +140,9 @@ run it as `./usb-can-fd-rs-flasher`, with the same commands as the Windows examp
 PS C:\Users\Test\Downloads\usb-can-fd-files> dir
     Directory: C:\Users\Test\Downloads\usb-can-fd-files
 Mode                 LastWriteTime         Length Name
--a----         12/6/2026   4:44 AM          98120 usb-can-fd-rs-1.0.1-gs-usb-cangaroo-compat.bin
--a----         12/6/2026   4:44 AM          98128 usb-can-fd-rs-1.0.1-gs-usb.bin
--a----         12/6/2026   4:44 AM          94240 usb-can-fd-rs-1.0.1-wscanfd.bin
+-a----         12/6/2026   4:44 AM          98144 usb-can-fd-rs-1.0.1-gs-usb-cangaroo-compat.bin
+-a----         12/6/2026   4:44 AM          98152 usb-can-fd-rs-1.0.1-gs-usb.bin
+-a----         12/6/2026   4:44 AM          94264 usb-can-fd-rs-1.0.1-wscanfd.bin
 -a----         12/6/2026   5:16 AM        1005056 usb-can-fd-rs-flasher.exe
 ```
 
@@ -210,9 +210,9 @@ PS C:\Users\Test\Downloads\usb-can-fd-files> dir
 Mode                 LastWriteTime         Length Name
 ----                 -------------         ------ ----
 -a----         12/6/2026   3:22 PM         524288 firmware-backup-USBCANFDxxxxxxxxxxxx.bin
--a----         12/6/2026   4:44 AM          98120 usb-can-fd-rs-1.0.1-gs-usb-cangaroo-compat.bin
--a----         12/6/2026   4:44 AM          98128 usb-can-fd-rs-1.0.1-gs-usb.bin
--a----         12/6/2026   4:44 AM          94240 usb-can-fd-rs-1.0.1-wscanfd.bin
+-a----         12/6/2026   4:44 AM          98144 usb-can-fd-rs-1.0.1-gs-usb-cangaroo-compat.bin
+-a----         12/6/2026   4:44 AM          98152 usb-can-fd-rs-1.0.1-gs-usb.bin
+-a----         12/6/2026   4:44 AM          94264 usb-can-fd-rs-1.0.1-wscanfd.bin
 -a----         12/6/2026   5:16 AM        1005056 usb-can-fd-rs-flasher.exe
 ```
 
