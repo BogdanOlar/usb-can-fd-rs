@@ -56,9 +56,10 @@ fn main() {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    // The boot ROM's drive appears during most commands: keep Windows' AutoPlay from opening it.
+    // The boot ROM's drive appears during most commands: keep Windows' AutoPlay from opening it. Not for `drive`,
+    // where the user copies a file by hand: there AutoPlay may open the drive for them.
     #[cfg(windows)]
-    let _autoplay = autoplay::block().ok();
+    let _autoplay = (!matches!(cli.command, Command::Drive)).then(autoplay::block);
     match cli.command {
         Command::Status => {
             match adapter::find()? {

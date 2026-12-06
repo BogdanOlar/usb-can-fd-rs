@@ -64,7 +64,8 @@ before the tool can see it at all: without it, Device Manager shows an "Unknown 
 [Zadig](https://zadig.akeo.ie): *Options → List All Devices*, pick the device with USB ID `04D8` `0053`, choose
 *WinUSB*, *Install Driver*. Both work. The drive is found by its label.
 
-While it runs, the tool keeps Windows' AutoPlay from reacting to the drive (no Explorer window pops up). To stop
+While it runs, the tool keeps Windows' AutoPlay from reacting to the drive (no Explorer window pops up), except
+with `drive`, where you copy the file by hand. To stop
 AutoPlay for drives copied to by hand: *Settings → Devices → AutoPlay → Removable drive →* "Take no action".
 
 Tested on Windows 10.
