@@ -243,7 +243,7 @@ interrupts off, clears every NVIC line, holds both M_CANs in reset (off the bus)
 The ROM then enumerates as **1fc9:001e** (DFU 1.1, alt 0 "FLASH", alt 1 "RAM", 512-byte transfers); `dfu-util -a 0
 -D firmware.bin` writes the flash from address 0 (the binary from `rust-objcopy -O binary` already has the vector
 checksum and ECRP), and the ROM starts the new image by itself. The firmware's DFU runtime interface (`src/dfu.rs`,
-interface 1, "usb-can-fd-rs DFU <version>") does `DFU_DETACH` -> LEDs -> 50 ms -> ROM. `tools/scripts/dfu-update.sh`
+interface 1, "usb-can-fd-rs DFU <version> <build> (<commit>)", from which the flasher reads the build) does `DFU_DETACH` -> LEDs -> 50 ms -> ROM. `tools/scripts/dfu-update.sh`
 finds the adapter by any of its IDs (1d50:606f, 04d8:0053, 1fc9:001e), so any build replaces any other.
 - **Drive mode:** the same IAP call with any other byte 0 starts the ROM's USB mass storage mode instead:
   **1fc9:001c** "LPC MCU IFLASH", a FAT drive labelled `CRP DISABLD` holding the flash as `firmware.bin` (528 384
@@ -254,7 +254,7 @@ finds the adapter by any of its IDs (1d50:606f, 04d8:0053, 1fc9:001e), so any bu
   Our firmware enters it on a vendor request to the DFU interface: `bmRequestType` 0x41, `bRequest` 1
   (`dfu::ENTER_DRIVE`), `wValue` 0, `wIndex` 1, no data (`dfu-util` can't send it). The stock firmware has its own
   command for the same mode (0x8006); it's unreliable there (sometimes the adapter hangs in the ROM: replug, retry).
-- `embassy-usb` panics if a string descriptor doesn't fit the control buffer: it's 128 bytes in both builds, checked
+- `embassy-usb` panics if a string descriptor doesn't fit the control buffer: it's 256 bytes in both builds, checked
   at compile time against `dfu::CONTROL_BUF_MIN`.
 - `embassy-usb` allows 4 handlers per device: `gs-usb` uses 3 (control, DFU, LED state), `wscanfd` 2.
 

@@ -84,6 +84,19 @@ fn dfu_interface(d: &DeviceInfo) -> Option<u8> {
         .map(|i| i.interface_number())
 }
 
+/// The build's name from the DFU interface's name, "usb-can-fd-rs DFU <version> <build> (<commit>)" (from 1.0.2 on;
+/// `src/dfu.rs`), as the OS cached it: the device isn't opened. `None` for older builds, or where the OS doesn't
+/// keep interface strings.
+fn build_name(info: &DeviceInfo, dfu: u8) -> Option<&str> {
+    let name = info
+        .interfaces()
+        .find(|i| i.interface_number() == dfu)?
+        .interface_string()?;
+    let mut words = name.strip_prefix("usb-can-fd-rs DFU ")?.split(' ');
+    let _version = words.next()?;
+    words.next().filter(|w| !w.starts_with('('))
+}
+
 /// The one adapter on USB, if any. More than one is refused: the tool can't tell which the user means.
 pub fn find() -> Result<Option<State>> {
     let mut found = adapters()?;
@@ -107,9 +120,9 @@ pub fn find() -> Result<Option<State>> {
 
 pub fn describe(state: &State) -> String {
     match state {
-        State::Ours { info, .. } => format!(
+        State::Ours { info, dfu } => format!(
             "usb-can-fd-rs, {} build, version {:x}.{:x}.{:x}, serial {}",
-            if id(info) == GS_USB { "gs-usb" } else { "wscanfd" },
+            build_name(info, *dfu).unwrap_or(if id(info) == GS_USB { "gs-usb" } else { "wscanfd" }),
             info.device_version() >> 8,
             (info.device_version() >> 4) & 0xF,
             info.device_version() & 0xF,

@@ -76,16 +76,10 @@ async fn main(spawner: Spawner) {
     let mut config = lpc54616_hal::Config::default();
     config.clocks = CLOCKS;
     let p = lpc54616_hal::init(config);
-    #[cfg(feature = "wscanfd")]
     info!(
-        "usb-can-fd-rs {} ({}): wscanfd interface",
+        "usb-can-fd-rs {} {} build ({})",
         version::VERSION,
-        version::GIT
-    );
-    #[cfg(feature = "gs-usb")]
-    info!(
-        "usb-can-fd-rs {} ({}): gs_usb interface",
-        version::VERSION,
+        version::BUILD,
         version::GIT
     );
 

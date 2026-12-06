@@ -312,7 +312,7 @@ tools/scripts/dfu-update.sh                     # builds and writes the default 
 tools/scripts/dfu-update.sh --features gs-usb-cangaroo-compat   # any cargo build options
 ```
 
-It needs `dfu-util`, `lsusb`, `cargo-binutils` (`rust-objcopy`) and the [udev rule](#linux) above. `dfu-util -l` shows the running version, e.g. `usb-can-fd-rs DFU 1.0.0 (abda5df)`. The ending "unable to read DFU status after completion" is harmless: the adapter had already started the new firmware.
+It needs `dfu-util`, `lsusb`, `cargo-binutils` (`rust-objcopy`) and the [udev rule](#linux) above. `dfu-util -l` shows the running version and build, e.g. `usb-can-fd-rs DFU 1.0.2 gs-usb (v1.0.2)`. The ending "unable to read DFU status after completion" is harmless: the adapter had already started the new firmware.
 
 ## Using it on Linux
 

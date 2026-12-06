@@ -52,8 +52,8 @@ pub fn start(spawner: Spawner, driver: UsbDriver, serial: [u8; serial_number::LE
     static CONFIG_DESC: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; 256]);
     static BOS_DESC: ConstStaticCell<[u8; 64]> = ConstStaticCell::new([0; 64]);
     // Holds the DFU interface's name (~80 bytes).
-    static CONTROL_BUF: ConstStaticCell<[u8; 128]> = ConstStaticCell::new([0; 128]);
-    const _: () = core::assert!(128 >= crate::dfu::CONTROL_BUF_MIN);
+    static CONTROL_BUF: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; 256]);
+    const _: () = core::assert!(256 >= crate::dfu::CONTROL_BUF_MIN);
     let mut builder = Builder::new(
         driver,
         config,

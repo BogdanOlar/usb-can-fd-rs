@@ -4,13 +4,31 @@
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// `git describe` of the build, e.g. "075467a" or "075467a-dirty"; "unknown" without git.
 pub const GIT: &str = env!("GIT_DESCRIBE");
-/// Version and commit, e.g. "1.0.0 (075467a)".
+/// The build, named after its host-interface feature: "gs-usb", "gs-usb-cangaroo-compat" or "wscanfd". The DFU
+/// interface's name carries it, so host tools (the flasher, `dfu-util -l`) can tell builds with the same USB ID apart.
+#[cfg(feature = "gs-usb-cangaroo-compat")]
 #[macro_export]
-macro_rules! version_string {
+macro_rules! build_name {
     () => {
-        concat!(env!("CARGO_PKG_VERSION"), " (", env!("GIT_DESCRIBE"), ")")
+        "gs-usb-cangaroo-compat"
     };
 }
+#[cfg(all(feature = "gs-usb", not(feature = "gs-usb-cangaroo-compat")))]
+#[macro_export]
+macro_rules! build_name {
+    () => {
+        "gs-usb"
+    };
+}
+#[cfg(all(feature = "wscanfd", not(feature = "gs-usb")))]
+#[macro_export]
+macro_rules! build_name {
+    () => {
+        "wscanfd"
+    };
+}
+/// The build's name, e.g. "gs-usb".
+pub const BUILD: &str = crate::build_name!();
 
 /// The version as USB bcdDevice: 0xJJMN for JJ.M.N (major in two BCD digits, minor and patch in one each), so
 /// tools show 1.0.0 as "1.00" and 1.2.3 as "1.23". (`wscanfd` keeps the stock device's 1.00.)

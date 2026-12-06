@@ -23,8 +23,18 @@ use static_cell::StaticCell;
 
 use crate::{leds, rom_isp};
 
-/// The interface's name, with the running firmware's version and commit (`dfu-util -l`, `lsusb -v`).
-const NAME: &str = concat!("usb-can-fd-rs DFU ", crate::version_string!());
+/// The interface's name, with the running firmware's version, build and commit (`dfu-util -l`, `lsusb -v`), e.g.
+/// "usb-can-fd-rs DFU 1.0.2 gs-usb (v1.0.2)". The flasher reads the build from it: keep the form
+/// "usb-can-fd-rs DFU <version> <build> (<commit>)".
+const NAME: &str = concat!(
+    "usb-can-fd-rs DFU ",
+    env!("CARGO_PKG_VERSION"),
+    " ",
+    crate::build_name!(),
+    " (",
+    env!("GIT_DESCRIBE"),
+    ")"
+);
 /// The smallest control buffer the device may have: `embassy-usb` writes the name's string descriptor there (2
 /// header bytes, UTF-16, and it wants one byte to spare) and panics if it doesn't fit. Hosts read the name at any
 /// time (udev, fwupd, `lsusb -v`).
