@@ -77,6 +77,8 @@ In this firmware:
 
 ## Building
 
+These instructions assume you are on Linux, but Windows should be pretty much the same.
+
 You need Rust installed: [rustup](https://rustup.rs/) is usually the way to go.
 
 Add the `thumbv7em-none-eabihf` target (for the NXP LPC54616J512 controller).
@@ -85,18 +87,29 @@ Add the `thumbv7em-none-eabihf` target (for the NXP LPC54616J512 controller).
 rustup target add thumbv7em-none-eabihf
 rustup component add llvm-tools
 ```
+Clone the repository
 
-Build the FW images (into `target/images/`):
+```sh
+git clone https://github.com/BogdanOlar/usb-can-fd-rs.git
+```
+```sh
+cd usb-can-fd-rs
+```
+
+Build the FW images:
 
 ```sh
 tools/scripts/build-images.sh
 ```
+Firmware images will be created in `target/images/`
 
-Build the flasher tool (into `tools/flasher/target/<host>/release/`)
+Build the flasher tool:
 
 ```sh
 cd tools/flasher && cargo build --release
 ```
+
+The flasher tool executable will be in `tools/flasher/target/<host>/release/`
 
 ## Installing
 
@@ -106,7 +119,7 @@ Either [build](#building) the FW images and the flasher tool (for your OS) conta
 
 | Image                                                | Host OS        | Description                                                                          |
 |------------------------------------------------------|----------------|--------------------------------------------------------------------------------------|
-| `usb-can-fd-rs-<version>-gs-usb.bin`                 | Linux, Windows |`gs_usb`-compatible firmware: can be used with Linux & windows                        |
+| `usb-can-fd-rs-<version>-gs-usb.bin`                 | Linux, Windows |`gs_usb`-compatible firmware: can be used with Linux & windows  **Recommended**       |
 | `usb-can-fd-rs-<version>-gs-usb-cangaroo-compat.bin` | Windows        | CANgaroo on Windows (see [CANgaroo](#cangaroo)), not necessary for CANgaroo on Linux |
 | `usb-can-fd-rs-<version>-wscanfd.bin`                | Linux          | [`wscanfd`-compatible](https://github.com/harvie256/waveshare-usb-can-fd-linux)      |
 
@@ -259,7 +272,19 @@ info: found the stock firmware
 
 ## Development
 
+**Debugging needs this firmware on the adapter first.** The original firmware turns off the debug port (SWD)
+through its code read protection, so a debug probe can't connect while it runs. Some probes offer to "unlock" the
+chip (a J-Link does): that erases the whole flash, original firmware included, and the original firmware can't be
+got back afterwards unless you saved it. So install this firmware with the flasher first (see
+[Installing](#installing)): it saves the original firmware before writing, and this firmware leaves SWD open.
+The adapter's serial number is safe either way: it's kept in the EEPROM, which neither an unlock nor an
+install touches. Restoring the original firmware later closes SWD again.
+
+The SWD header is J1 on the board (GND, CLK, DIO, 3.3V, RESET, labelled), with no pins fitted: solder or press in
+a 5-pin header.
+
 With an SWD debug probe and [probe-rs](https://probe.rs), `cargo run --release` flashes the adapter and shows the firmware's log.
+In VSCode, you can also use the "Run" button added by `rust-analyzer` to build, flash, and see debug output in the integrated terminal.
 
 For development, an adapter running this firmware also has a USB DFU interface, which hands it over to the boot ROM's DFU mode (USB ID `1fc9:001e`), where `dfu-util` writes a new image and the ROM starts it at once, no replug
 needed:

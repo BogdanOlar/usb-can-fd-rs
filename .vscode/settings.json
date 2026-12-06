@@ -2,6 +2,8 @@
     "rust-analyzer.cargo.target": "thumbv7em-none-eabihf",
     "rust-analyzer.check.allTargets": false,
     "rust-analyzer.check.command": "clippy",
+    // The ▶ Run button above `main` flashes through the cargo runner (probe-rs): build what `cargo run --release` does.
+    "rust-analyzer.runnables.extraArgs": ["--release"],
     // rust-analyzer watches the files itself: VS Code's watcher missed files created outside the editor.
     "rust-analyzer.files.watcher": "server",
     "[rust]": {
