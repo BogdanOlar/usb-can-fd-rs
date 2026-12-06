@@ -123,6 +123,15 @@ Either [build](#building) the FW images and the flasher tool (for your OS) conta
 | `usb-can-fd-rs-<version>-gs-usb-cangaroo-compat.bin` | Windows        | CANgaroo on Windows (see [CANgaroo](#cangaroo)), not necessary for CANgaroo on Linux |
 | `usb-can-fd-rs-<version>-wscanfd.bin`                | Linux          | [`wscanfd`-compatible](https://github.com/harvie256/waveshare-usb-can-fd-linux)      |
 
+You should also get the flasher tool for your particular OS:
+
+| OS      | File(s)                                                            | Status     |
+|---------|--------------------------------------------------------------------|------------|
+| Linux   | `usb-can-fd-rs-flasher-<version>-x86_64-unknown-linux-musl.tar.gz` |            |
+| Windows | `usb-can-fd-rs-flasher-<version>-x86_64-pc-windows-msvc.exe`       |            |
+| Apple   | `usb-can-fd-rs-flasher-<version>-<arch>-apple-darwin.tar.gz`       | Untested   |
+
+
 ```powershell
 PS C:\Users\Test\Downloads\usb-can-fd-files> dir
     Directory: C:\Users\Test\Downloads\usb-can-fd-files
