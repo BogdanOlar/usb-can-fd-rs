@@ -46,6 +46,9 @@ enum Command {
 fn main() {
     if let Err(e) = run(Cli::parse()) {
         out::error(format!("{e:#}"));
+        if let (Some(_), Some(help)) = (e.downcast_ref::<adapter::NotFound>(), adapter::NOT_FOUND_HELP) {
+            out::help(help);
+        }
         std::process::exit(1);
     }
 }
@@ -54,20 +57,17 @@ fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Status => {
             match adapter::find()? {
-                Some(s) => out::status("Found", adapter::describe(&s)),
-                None => bail!("no adapter found{}", adapter::NOT_FOUND_HINT),
+                Some(s) => out::info(format!("found {}", adapter::describe(&s))),
+                None => bail!(adapter::NotFound),
             }
             Ok(())
         }
         Command::Drive => {
             let drive = open_drive(cli.drive.as_deref())?.0;
-            out::action(
-                "Copy",
-                format!(
-                    "the image over firmware.bin in {}, or delete firmware.bin and copy the image there",
-                    drive.dir.display()
-                ),
-            );
+            out::action(format!(
+                "write the image over firmware.bin in {}, or delete firmware.bin and copy the image there",
+                drive.dir.display()
+            ));
             out::warning("don't unplug the adapter in between: with firmware.bin deleted, the flash is empty");
             Ok(())
         }
@@ -75,7 +75,7 @@ fn run(cli: Cli) -> Result<()> {
             let drive = open_drive(cli.drive.as_deref())?.0;
             let flash = drive.read(image::FLASH_SIZE)?;
             write_new(&file, &flash)?;
-            out::status("Saved", format!("the flash into {}", file.display()));
+            out::info(format!("saved the flash into {}", file.display()));
             finish(drive)
         }
         Command::Install { image } => {
@@ -115,9 +115,9 @@ fn open_drive(dir: Option<&Path>) -> Result<(Drive, Option<String>)> {
         return Ok((Drive::at(dir)?, None));
     }
     let serial = adapter::enter_drive()?;
-    out::status("Waiting", "for the drive");
+    out::info("waiting for the drive");
     let d = Drive::find(Duration::from_secs(20))?;
-    out::status("Found", format!("the drive at {}", d.dir.display()));
+    out::info(format!("found the drive at {}", d.dir.display()));
     Ok((d, serial))
 }
 
@@ -144,13 +144,10 @@ fn back_up(flash: &[u8], serial: Option<&str>) -> Result<()> {
         path = PathBuf::from(format!("{name}-{i}.bin"));
     }
     write_new(&path, flash)?;
-    out::status(
-        "Saved",
-        format!(
-            "the adapter's firmware into {}: keep it, it puts that firmware back (`restore`)",
-            path.display()
-        ),
-    );
+    out::info(format!(
+        "saved the adapter's firmware into {}: keep it, it puts that firmware back (`restore`)",
+        path.display()
+    ));
     Ok(())
 }
 
@@ -159,18 +156,18 @@ fn write_image(dir: Option<&Path>, img: &[u8]) -> Result<()> {
     let new = image::padded(img);
     let old = drive.read(image::FLASH_SIZE)?;
     if old == new {
-        out::status("Unchanged", "this image is already on the adapter: nothing written");
+        out::info("this image is already on the adapter: nothing written");
         return finish(drive);
     }
     if !image::is_ours(&old) && old.iter().any(|&b| b != 0xFF) {
         back_up(&old, serial.as_deref())?;
     }
     for attempt in 1..=2 {
-        let mut progress = out::Progress::new("Writing");
+        let mut progress = out::Progress::new("writing");
         drive.write(&new, |n| progress.set(n * 100 / new.len()))?;
         progress.done();
         if drive.read(image::FLASH_SIZE)? == new {
-            out::status("Verified", "written and read back: the flash holds the image");
+            out::info("written and read back: the flash holds the image");
             return finish(drive);
         }
         if attempt == 1 {
@@ -185,12 +182,9 @@ fn write_image(dir: Option<&Path>, img: &[u8]) -> Result<()> {
 
 fn finish(drive: Drive) -> Result<()> {
     drive.release()?;
-    out::action(
-        "Replug",
-        "the adapter: unplug it and plug it in again, which starts its firmware",
-    );
+    out::action("unplug the adapter and plug it in again: it then starts its firmware");
     match adapter::wait_for_firmware(Duration::from_secs(120))? {
-        Some(s) => out::status("Finished", format!("the adapter runs {s}")),
+        Some(s) => out::info(format!("done: the adapter runs {s}")),
         None => out::warning("the adapter hasn't come back in 2 minutes; run `status` once it's plugged in"),
     }
     Ok(())

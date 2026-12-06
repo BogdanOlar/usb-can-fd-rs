@@ -32,13 +32,27 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// The stock firmware sometimes hangs on the way into the ROM: how often to have the user replug and try again.
 const STOCK_ATTEMPTS: u32 = 3;
 
+/// The adapter isn't on USB (the error; [`NOT_FOUND_HELP`] says what may help).
+#[derive(Debug)]
+pub struct NotFound;
+
+impl std::fmt::Display for NotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("no adapter found on USB (looked for 1d50:606f, 04d8:0053, 1fc9:001c and 1fc9:001e)")
+    }
+}
+
+impl std::error::Error for NotFound {}
+
 /// Windows lists a USB device for programs only once it has a driver, and has none for the stock firmware.
-pub const NOT_FOUND_HINT: &str = if cfg!(windows) {
-    "\nWith the original firmware, Windows needs a driver for the adapter first (without one, Device Manager shows \
-     an unknown device, code 28): Waveshare's, from their software package, or WinUSB, assigned with Zadig (see the \
-     README)."
+pub const NOT_FOUND_HELP: Option<&str> = if cfg!(windows) {
+    Some(
+        "with the original firmware, Windows needs a driver for the adapter first (without one, Device Manager shows \
+         an unknown device, code 28). You can either use Waveshare's drivers from their software package, OR \
+         WinUSB, assigned with Zadig (see the README).",
+    )
 } else {
-    ""
+    None
 };
 
 /// What's on USB.
@@ -151,15 +165,12 @@ fn enter_from_stock(info: &DeviceInfo) -> Result<String> {
     let iface = dev.detach_and_claim_interface(0).wait().map_err(open_error)?;
     let mut stock = Stock::new(&iface)?;
     let i = stock.open().context("talking to the stock firmware")?;
-    out::status(
-        "Identified",
-        format!(
-            "serial {}, firmware {:x}.{:02x}",
-            i.serial,
-            i.fw_version >> 8,
-            i.fw_version & 0xFF
-        ),
-    );
+    out::info(format!(
+        "serial {}, firmware {:x}.{:02x}",
+        i.serial,
+        i.fw_version >> 8,
+        i.fw_version & 0xFF
+    ));
     stock.enter_rom()?;
     Ok(i.serial)
 }
@@ -187,9 +198,9 @@ pub fn enter_drive() -> Result<Option<String>> {
     let mut serial = None;
     for attempt in 1..=STOCK_ATTEMPTS {
         let Some(state) = find()? else {
-            bail!("no adapter found on USB (looked for 1d50:606f, 04d8:0053, 1fc9:001c and 1fc9:001e){NOT_FOUND_HINT}");
+            bail!(NotFound);
         };
-        out::status("Found", describe(&state));
+        out::info(format!("found {}", describe(&state)));
         match state {
             State::RomDrive => return Ok(serial),
             State::RomDfu => bail!(
@@ -197,7 +208,7 @@ pub fn enter_drive() -> Result<Option<String>> {
                  (or finish with dfu-util)"
             ),
             State::Ours { info, dfu } => {
-                out::status("Sending", "it to the boot ROM's drive mode");
+                out::info("sending it to the boot ROM's drive mode");
                 serial = info.serial_number().map(str::to_owned);
                 enter_from_ours(&info, dfu)?;
                 if wait_for(ROM_DRIVE, OURS_WAIT)? {
@@ -208,7 +219,7 @@ pub fn enter_drive() -> Result<Option<String>> {
             State::Stock(info) => {
                 // The tool may have been started right after the adapter was plugged in.
                 sleep(SETTLE);
-                out::status("Sending", "it to the boot ROM's drive mode (takes about 5 s)");
+                out::info("sending it to the boot ROM's drive mode (takes about 5 s)");
                 serial = Some(enter_from_stock(&info)?);
                 if wait_for(ROM_DRIVE, STOCK_WAIT)? {
                     return Ok(serial);
@@ -221,7 +232,7 @@ pub fn enter_drive() -> Result<Option<String>> {
                 out::warning(
                     "the drive didn't appear (the stock firmware sometimes hangs on the way; nothing was written)",
                 );
-                out::action("Replug", "the adapter: unplug it and plug it in again, to try again");
+                out::action("unplug the adapter and plug it in again, to try again");
                 wait_for_replug(WSCANFD)?;
             }
         }

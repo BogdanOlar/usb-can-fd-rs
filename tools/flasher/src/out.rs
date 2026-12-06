@@ -1,27 +1,26 @@
-//! The tool's messages, in cargo's style: a status word right-aligned in 12 columns, then the message; `warning:` and
-//! `error:` lines on stderr. Colours only on a terminal (`anstream` strips them otherwise, and handles Windows
-//! consoles).
+//! The tool's messages, each with a prefix that says what it is (as rustup does): `info:` for progress and results,
+//! `action:` where the user has to do something, `warning:`, `error:` and `help:` (the last three on stderr).
+//! Colours only on a terminal (`anstream` strips them otherwise, and handles Windows consoles).
 
 use std::fmt::Display;
 use std::io::{IsTerminal, Write};
 
 use anstyle::{AnsiColor, Style};
 
-/// Progress and results.
-const STATUS: Style = AnsiColor::Green.on_default().bold();
-/// Something the user has to do now.
+const INFO: Style = AnsiColor::Green.on_default().bold();
 const ACTION: Style = AnsiColor::Cyan.on_default().bold();
 const WARNING: Style = AnsiColor::Yellow.on_default().bold();
 const ERROR: Style = AnsiColor::Red.on_default().bold();
+const HELP: Style = Style::new().bold();
 
-/// Progress or a result: `       Found usb-can-fd-rs, …`.
-pub fn status(word: &str, msg: impl Display) {
-    anstream::println!("{STATUS}{word:>12}{STATUS:#} {msg}");
+/// Progress or a result.
+pub fn info(msg: impl Display) {
+    anstream::println!("{INFO}info{INFO:#}: {msg}");
 }
 
 /// A step the user has to take (unplug, plug in), so it stands out from the progress lines.
-pub fn action(word: &str, msg: impl Display) {
-    anstream::println!("{ACTION}{word:>12}{ACTION:#} {msg}");
+pub fn action(msg: impl Display) {
+    anstream::println!("{ACTION}action{ACTION:#}: {msg}");
 }
 
 /// Something went wrong, but the tool goes on.
@@ -36,17 +35,22 @@ pub fn error(msg: impl Display) {
     anstream::eprintln!("{ERROR}error{ERROR:#}: {msg}");
 }
 
-/// A progress line updated in place (`     Writing  42 %`), on a terminal only; [`Progress::done`] ends it.
+/// How to get past an error, after it.
+pub fn help(msg: impl Display) {
+    anstream::eprintln!("{HELP}help{HELP:#}: {msg}");
+}
+
+/// A progress line updated in place (`info: writing  42 %`), on a terminal only; [`Progress::done`] ends it.
 pub struct Progress {
-    word: &'static str,
+    what: &'static str,
     shown: Option<usize>,
     tty: bool,
 }
 
 impl Progress {
-    pub fn new(word: &'static str) -> Self {
+    pub fn new(what: &'static str) -> Self {
         Self {
-            word,
+            what,
             shown: None,
             tty: std::io::stdout().is_terminal(),
         }
@@ -58,7 +62,7 @@ impl Progress {
             return;
         }
         self.shown = Some(pct);
-        anstream::print!("\r{STATUS}{:>12}{STATUS:#} {pct:3} %", self.word);
+        anstream::print!("\r{INFO}info{INFO:#}: {} {pct:3} %", self.what);
         let _ = std::io::stdout().flush();
     }
 
