@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use nusb::transfer::{ControlOut, ControlType, Recipient};
 use nusb::{DeviceInfo, MaybeFuture};
 
+use crate::out;
 use crate::stock::Stock;
 
 /// This firmware, `gs-usb` builds.
@@ -150,11 +151,14 @@ fn enter_from_stock(info: &DeviceInfo) -> Result<String> {
     let iface = dev.detach_and_claim_interface(0).wait().map_err(open_error)?;
     let mut stock = Stock::new(&iface)?;
     let i = stock.open().context("talking to the stock firmware")?;
-    println!(
-        "  serial {}, firmware {:x}.{:02x}",
-        i.serial,
-        i.fw_version >> 8,
-        i.fw_version & 0xFF
+    out::status(
+        "Identified",
+        format!(
+            "serial {}, firmware {:x}.{:02x}",
+            i.serial,
+            i.fw_version >> 8,
+            i.fw_version & 0xFF
+        ),
     );
     stock.enter_rom()?;
     Ok(i.serial)
@@ -185,7 +189,7 @@ pub fn enter_drive() -> Result<Option<String>> {
         let Some(state) = find()? else {
             bail!("no adapter found on USB (looked for 1d50:606f, 04d8:0053, 1fc9:001c and 1fc9:001e){NOT_FOUND_HINT}");
         };
-        println!("Found {}.", describe(&state));
+        out::status("Found", describe(&state));
         match state {
             State::RomDrive => return Ok(serial),
             State::RomDfu => bail!(
@@ -193,7 +197,7 @@ pub fn enter_drive() -> Result<Option<String>> {
                  (or finish with dfu-util)"
             ),
             State::Ours { info, dfu } => {
-                println!("Sending it to the boot ROM's drive mode...");
+                out::status("Sending", "it to the boot ROM's drive mode");
                 serial = info.serial_number().map(str::to_owned);
                 enter_from_ours(&info, dfu)?;
                 if wait_for(ROM_DRIVE, OURS_WAIT)? {
@@ -204,7 +208,7 @@ pub fn enter_drive() -> Result<Option<String>> {
             State::Stock(info) => {
                 // The tool may have been started right after the adapter was plugged in.
                 sleep(SETTLE);
-                println!("Sending it to the boot ROM's drive mode (takes about 5 s)...");
+                out::status("Sending", "it to the boot ROM's drive mode (takes about 5 s)");
                 serial = Some(enter_from_stock(&info)?);
                 if wait_for(ROM_DRIVE, STOCK_WAIT)? {
                     return Ok(serial);
@@ -214,10 +218,10 @@ pub fn enter_drive() -> Result<Option<String>> {
                 if attempt == STOCK_ATTEMPTS {
                     break;
                 }
-                println!(
-                    "The drive didn't appear (the stock firmware sometimes hangs on the way; nothing was written). \
-                     Unplug the adapter and plug it in again."
+                out::warning(
+                    "the drive didn't appear (the stock firmware sometimes hangs on the way; nothing was written)",
                 );
+                out::action("Replug", "the adapter: unplug it and plug it in again, to try again");
                 wait_for_replug(WSCANFD)?;
             }
         }

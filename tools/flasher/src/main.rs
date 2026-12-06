@@ -5,6 +5,7 @@
 mod adapter;
 mod drive;
 mod image;
+mod out;
 mod stock;
 
 use std::io::Write;
@@ -44,7 +45,7 @@ enum Command {
 
 fn main() {
     if let Err(e) = run(Cli::parse()) {
-        eprintln!("error: {e:#}");
+        out::error(format!("{e:#}"));
         std::process::exit(1);
     }
 }
@@ -53,25 +54,28 @@ fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Status => {
             match adapter::find()? {
-                Some(s) => println!("{}", adapter::describe(&s)),
-                None => println!("no adapter found{}", adapter::NOT_FOUND_HINT),
+                Some(s) => out::status("Found", adapter::describe(&s)),
+                None => bail!("no adapter found{}", adapter::NOT_FOUND_HINT),
             }
             Ok(())
         }
         Command::Drive => {
             let drive = open_drive(cli.drive.as_deref())?.0;
-            println!(
-                "The drive is at {}. Write the image over firmware.bin, or delete firmware.bin and copy the image \
-                 there; don't unplug the adapter in between: with firmware.bin deleted the flash is empty.",
-                drive.dir.display()
+            out::action(
+                "Copy",
+                format!(
+                    "the image over firmware.bin in {}, or delete firmware.bin and copy the image there",
+                    drive.dir.display()
+                ),
             );
+            out::warning("don't unplug the adapter in between: with firmware.bin deleted, the flash is empty");
             Ok(())
         }
         Command::Backup { file } => {
             let drive = open_drive(cli.drive.as_deref())?.0;
             let flash = drive.read(image::FLASH_SIZE)?;
             write_new(&file, &flash)?;
-            println!("Saved the flash into {}.", file.display());
+            out::status("Saved", format!("the flash into {}", file.display()));
             finish(drive)
         }
         Command::Install { image } => {
@@ -91,9 +95,9 @@ fn run(cli: Cli) -> Result<()> {
             let img = load(&image)?;
             let ecrp = image::ecrp(&img);
             if ecrp != image::ECRP_OPEN {
-                println!(
-                    "Note: this image's code read protection word is {ecrp:#010x}: it may close the debug port (SWD)."
-                );
+                out::warning(format!(
+                    "this image's code read protection word is {ecrp:#010x}: it may close the debug port (SWD)"
+                ));
             }
             write_image(cli.drive.as_deref(), &img)
         }
@@ -111,9 +115,9 @@ fn open_drive(dir: Option<&Path>) -> Result<(Drive, Option<String>)> {
         return Ok((Drive::at(dir)?, None));
     }
     let serial = adapter::enter_drive()?;
-    println!("Waiting for the drive...");
+    out::status("Waiting", "for the drive");
     let d = Drive::find(Duration::from_secs(20))?;
-    println!("Drive at {}.", d.dir.display());
+    out::status("Found", format!("the drive at {}", d.dir.display()));
     Ok((d, serial))
 }
 
@@ -140,9 +144,12 @@ fn back_up(flash: &[u8], serial: Option<&str>) -> Result<()> {
         path = PathBuf::from(format!("{name}-{i}.bin"));
     }
     write_new(&path, flash)?;
-    println!(
-        "Saved the adapter's firmware into {}: keep it, it puts that firmware back (`restore`).",
-        path.display()
+    out::status(
+        "Saved",
+        format!(
+            "the adapter's firmware into {}: keep it, it puts that firmware back (`restore`)",
+            path.display()
+        ),
     );
     Ok(())
 }
@@ -152,31 +159,23 @@ fn write_image(dir: Option<&Path>, img: &[u8]) -> Result<()> {
     let new = image::padded(img);
     let old = drive.read(image::FLASH_SIZE)?;
     if old == new {
-        println!("This image is already on the adapter: nothing written.");
+        out::status("Unchanged", "this image is already on the adapter: nothing written");
         return finish(drive);
     }
     if !image::is_ours(&old) && old.iter().any(|&b| b != 0xFF) {
         back_up(&old, serial.as_deref())?;
     }
     for attempt in 1..=2 {
-        let mut shown = usize::MAX;
-        drive.write(&new, |n| {
-            let pct = n * 100 / new.len();
-            if pct != shown {
-                shown = pct;
-                print!("\rWriting: {pct:3} %");
-                let _ = std::io::stdout().flush();
-            }
-        })?;
-        println!();
+        let mut progress = out::Progress::new("Writing");
+        drive.write(&new, |n| progress.set(n * 100 / new.len()))?;
+        progress.done();
         if drive.read(image::FLASH_SIZE)? == new {
-            println!("Written and read back: the flash holds the image.");
+            out::status("Verified", "written and read back: the flash holds the image");
             return finish(drive);
         }
-        println!(
-            "The flash doesn't match the image{}",
-            if attempt == 1 { "; writing again." } else { "." }
-        );
+        if attempt == 1 {
+            out::warning("the flash doesn't match the image; writing again");
+        }
     }
     bail!(
         "the flash doesn't hold the image. Don't unplug the adapter: run this again (with --drive {})",
@@ -186,10 +185,13 @@ fn write_image(dir: Option<&Path>, img: &[u8]) -> Result<()> {
 
 fn finish(drive: Drive) -> Result<()> {
     drive.release()?;
-    println!("Unplug the adapter and plug it in again: it then starts its firmware.");
+    out::action(
+        "Replug",
+        "the adapter: unplug it and plug it in again, which starts its firmware",
+    );
     match adapter::wait_for_firmware(Duration::from_secs(120))? {
-        Some(s) => println!("Back: {s}."),
-        None => println!("The adapter hasn't come back in 2 minutes; run `status` once it's plugged in."),
+        Some(s) => out::status("Finished", format!("the adapter runs {s}")),
+        None => out::warning("the adapter hasn't come back in 2 minutes; run `status` once it's plugged in"),
     }
     Ok(())
 }

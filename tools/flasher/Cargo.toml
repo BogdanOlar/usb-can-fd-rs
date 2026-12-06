@@ -8,6 +8,8 @@ repository = "https://github.com/BogdanOlar/usb-can-fd-rs"
 publish = false
 
 [dependencies]
+anstream = "1"
+anstyle = "1"
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
 nusb = "0.2.5"

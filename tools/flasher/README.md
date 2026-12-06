@@ -1,9 +1,10 @@
 # usb-can-fd-rs-flasher
 
 Installs [usb-can-fd-rs](../../README.md) on a Waveshare USB-CAN-FD-B over USB, updates it, backs up the adapter's
-firmware or puts it back. No debug probe and no driver for the update itself: the tool sends the adapter to its boot
-ROM's drive mode, where the flash shows up as a file, `firmware.bin`, on a USB drive labelled `CRP DISABLD`, and
-writes the image into that file.
+firmware or puts it back. No debug probe and no driver for the update itself (on Windows, the original firmware
+needs one before the tool can see it: see [Windows](#windows)): the tool sends the adapter to its boot ROM's drive
+mode, where the flash shows up as a file, `firmware.bin`, on a USB drive labelled `CRP DISABLD`, and writes the
+image into that file.
 
 It works from whatever the adapter runs: the original firmware, any build of usb-can-fd-rs, or the boot ROM's drive
 mode already. Prebuilt binaries for Linux (x86_64, static), Windows (x86_64) and macOS (Apple silicon and Intel) are
