@@ -115,7 +115,7 @@ hasn't been tested yet. If the flasher can't get the adapter into the drive mode
 drive you brought up another way, or install by hand once the drive is there.
 
 Other commands: `status` (what's plugged in), `backup <file>` (save the firmware), `restore <file>`, `drive` (only
-bring up the drive), `--help`.
+bring up the drive), `--help`. The flasher's own [README](tools/flasher/README.md) has the details.
 
 ### Updating
 
