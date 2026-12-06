@@ -107,6 +107,7 @@ Build the flasher tool:
 
 ```sh
 cd tools/flasher && cargo build --release
+cd ../..
 ```
 
 The flasher tool executable will be in `tools/flasher/target/<host>/release/`
