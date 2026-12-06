@@ -119,7 +119,7 @@ Either [build](#building) the FW images and the flasher tool (for your OS) conta
 
 | Image                                                | Host OS        | Description                                                                          |
 |------------------------------------------------------|----------------|--------------------------------------------------------------------------------------|
-| `usb-can-fd-rs-<version>-gs-usb.bin`                 | Linux, Windows |`gs_usb`-compatible firmware: can be used with Linux & windows  **Recommended**       |
+| `usb-can-fd-rs-<version>-gs-usb.bin`                 | Linux, Windows | **Recommended**: `gs_usb`-compatible firmware: can be used with Linux & Windows.     |
 | `usb-can-fd-rs-<version>-gs-usb-cangaroo-compat.bin` | Windows        | CANgaroo on Windows (see [CANgaroo](#cangaroo)), not necessary for CANgaroo on Linux |
 | `usb-can-fd-rs-<version>-wscanfd.bin`                | Linux          | [`wscanfd`-compatible](https://github.com/harvie256/waveshare-usb-can-fd-linux)      |
 
