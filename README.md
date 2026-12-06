@@ -94,7 +94,7 @@ tools/scripts/build-images.sh
 
 Build the flasher tool (into `tools/flasher/target/<host>/release/`)
 
-```
+```sh
 cd tools/flasher && cargo build --release
 ```
 
@@ -172,14 +172,16 @@ info: done: the adapter runs usb-can-fd-rs, gs-usb build, version 1.0.0, serial 
 The status command will show the new firmware on the adapter:
 
 ```powershell
-PS C:\Users\Test\Downloads\usb-can-fd-files> .\usb-can-fd-rs-flasher-v1.0.0-x86_64-pc-windows-msvc.exe status
+.\usb-can-fd-rs-flasher-v1.0.0-x86_64-pc-windows-msvc.exe status
+```
+```text
 info: found usb-can-fd-rs, gs-usb build, version 1.0.0, serial USBCANFDxxxxxxxxxxxx
 ```
 
 The `install` command will also have created a new `.bin` file containing the original firmware which was on the adapter prior to the update: `firmware-backup-USBCANFDxxxxxxxxxxxx.bin`, where the `xx` part is the manufacturer-assigned serial number of your adapter.
 
 > [!WARNING]
-> **Please save the firmware-backup!** it's the only way back to the original firmware .
+> **Please save the firmware-backup `.bin` file!** it's the only way back to the original firmware .
 
 ```powershell
 PS C:\Users\Test\Downloads\usb-can-fd-files> dir
@@ -205,7 +207,7 @@ Same as above [Install](#2-install-this-firmware-over-the-stock-firmware) proced
 You need the `firmware-backup-USBCANFDxxxxxxxxxxxx.bin` which was created in the [install](#2-install-this-firmware-over-the-stock-firmware) step.
 
 ```powershell
-PS C:\Users\Test\Downloads\usb-can-fd-files> .\usb-can-fd-rs-flasher-v1.0.0-x86_64-pc-windows-msvc.exe restore .\firmware-backup-USBCANFDxxxxxxxxxxxx.bin
+.\usb-can-fd-rs-flasher-v1.0.0-x86_64-pc-windows-msvc.exe restore .\firmware-backup-USBCANFDxxxxxxxxxxxx.bin
 ```
 
 ```text
@@ -222,7 +224,7 @@ info: done: the adapter runs the stock firmware
 Verify:
 
 ```powershell
-PS C:\Users\Test\Downloads\usb-can-fd-files> .\usb-can-fd-rs-flasher-v1.0.0-x86_64-pc-windows-msvc.exe status
+.\usb-can-fd-rs-flasher-v1.0.0-x86_64-pc-windows-msvc.exe status
 ```
 ```text
 info: found the stock firmware
