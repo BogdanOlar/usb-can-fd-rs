@@ -126,21 +126,24 @@ Either [build](#building) the FW images and the flasher tool (for your OS) conta
 
 You should also get the flasher tool for your particular OS:
 
-| OS      | File(s)                                                            | Status     |
+| OS      | Flasher tool file(s)                                               | Status     |
 |---------|--------------------------------------------------------------------|------------|
 | Linux   | `usb-can-fd-rs-flasher-<version>-x86_64-unknown-linux-musl.tar.gz` |            |
-| Windows | `usb-can-fd-rs-flasher-<version>-x86_64-pc-windows-msvc.exe`       |            |
+| Windows | `usb-can-fd-rs-flasher-<version>-x86_64-pc-windows-msvc.zip`       |            |
 | Apple   | `usb-can-fd-rs-flasher-<version>-<arch>-apple-darwin.tar.gz`       | Untested   |
 
+Each archive holds the program, `usb-can-fd-rs-flasher` (`usb-can-fd-rs-flasher.exe` on Windows). Unpack it next to
+the firmware image: on Windows with Explorer's *Extract All*, on Linux and macOS with `tar xf`. On Linux and macOS
+run it as `./usb-can-fd-rs-flasher`, with the same commands as the Windows examples below.
 
 ```powershell
 PS C:\Users\Test\Downloads\usb-can-fd-files> dir
     Directory: C:\Users\Test\Downloads\usb-can-fd-files
 Mode                 LastWriteTime         Length Name
--a----         12/6/2026   4:44 AM          98120 usb-can-fd-rs-1.0.0-gs-usb-cangaroo-compat.bin
--a----         12/6/2026   4:44 AM          98128 usb-can-fd-rs-1.0.0-gs-usb.bin
--a----         12/6/2026   4:44 AM          94240 usb-can-fd-rs-1.0.0-wscanfd.bin
--a----         12/6/2026   5:16 AM        1005056 usb-can-fd-rs-flasher-v1.0.0-x86_64-pc-windows-msvc.exe
+-a----         12/6/2026   4:44 AM          98120 usb-can-fd-rs-1.0.1-gs-usb-cangaroo-compat.bin
+-a----         12/6/2026   4:44 AM          98128 usb-can-fd-rs-1.0.1-gs-usb.bin
+-a----         12/6/2026   4:44 AM          94240 usb-can-fd-rs-1.0.1-wscanfd.bin
+-a----         12/6/2026   5:16 AM        1005056 usb-can-fd-rs-flasher.exe
 ```
 
 ### 1. Prerequisites
@@ -159,7 +162,7 @@ sudo cp tools/udev/70-usb-can-fd-rs.rules /etc/udev/rules.d/ && sudo udevadm con
 The **original** firmware which comes with the adapter needs a driver before the flasher can see it.
 Without one, Device Manager shows an "Unknown device" (code 28) and the flasher says "no adapter found". 
 
-You can install Waveshare's software package, or Assign Windows' own WinUSB driver with [Zadig](https://zadig.akeo.ie): 
+You can install Waveshare's software package, OR assign Windows' own WinUSB driver with [Zadig](https://zadig.akeo.ie): 
 
 *Options → List All Devices*, pick the device with USB ID `04D8` `0053` (listed as "Unknown Device"), choose *WinUSB*, *Install Driver*.
 
@@ -167,14 +170,18 @@ You can install Waveshare's software package, or Assign Windows' own WinUSB driv
 
 After driver installation a new USB device should appear in Device Manager, and the flasher tool `status` command should report "found the stock firmware"
 
-![flasher status](doc/images/flasher_status.png)
-
+```powershell
+.\usb-can-fd-rs-flasher.exe status
+```
+```text
+info: found the stock firmware
+```
 
 ### 2. **Install this firmware over the stock firmware**
 --------------------------------------------------------
 
 ```powershell
-.\usb-can-fd-rs-flasher-v1.0.0-x86_64-pc-windows-msvc.exe install usb-can-fd-rs-1.0.0-gs-usb.bin
+.\usb-can-fd-rs-flasher.exe install usb-can-fd-rs-1.0.1-gs-usb.bin
 ```
 
 Unplug the USB adapter when the flasher requires it, and you should have a working `gs_usb`-compatible firmware running on the adapter:
@@ -189,7 +196,7 @@ info: saved the adapter's firmware into firmware-backup-USBCANFDxxxxxxxxxxxx.bin
 info: writing 100 %
 info: written and read back: the flash holds the image
 action: unplug the adapter and plug it in again: it then starts its firmware
-info: done: the adapter runs usb-can-fd-rs, gs-usb build, version 1.0.0, serial USBCANFDxxxxxxxxxxxx
+info: done: the adapter runs usb-can-fd-rs, gs-usb build, version 1.0.1, serial USBCANFDxxxxxxxxxxxx
 ```
 
 The `install` command will also have created a new `.bin` file containing the original firmware which was on the adapter prior to the update: `firmware-backup-USBCANFDxxxxxxxxxxxx.bin`, where the `xx` part is the manufacturer-assigned serial number of your adapter.
@@ -203,19 +210,19 @@ PS C:\Users\Test\Downloads\usb-can-fd-files> dir
 Mode                 LastWriteTime         Length Name
 ----                 -------------         ------ ----
 -a----         12/6/2026   3:22 PM         524288 firmware-backup-USBCANFDxxxxxxxxxxxx.bin
--a----         12/6/2026   4:44 AM          98120 usb-can-fd-rs-1.0.0-gs-usb-cangaroo-compat.bin
--a----         12/6/2026   4:44 AM          98128 usb-can-fd-rs-1.0.0-gs-usb.bin
--a----         12/6/2026   4:44 AM          94240 usb-can-fd-rs-1.0.0-wscanfd.bin
--a----         12/6/2026   5:16 AM        1005056 usb-can-fd-rs-flasher-v1.0.0-x86_64-pc-windows-msvc.exe
+-a----         12/6/2026   4:44 AM          98120 usb-can-fd-rs-1.0.1-gs-usb-cangaroo-compat.bin
+-a----         12/6/2026   4:44 AM          98128 usb-can-fd-rs-1.0.1-gs-usb.bin
+-a----         12/6/2026   4:44 AM          94240 usb-can-fd-rs-1.0.1-wscanfd.bin
+-a----         12/6/2026   5:16 AM        1005056 usb-can-fd-rs-flasher.exe
 ```
 
 The status command will show the new firmware on the adapter:
 
 ```powershell
-.\usb-can-fd-rs-flasher-v1.0.0-x86_64-pc-windows-msvc.exe status
+.\usb-can-fd-rs-flasher.exe status
 ```
 ```text
-info: found usb-can-fd-rs, gs-usb build, version 1.0.0, serial USBCANFDxxxxxxxxxxxx
+info: found usb-can-fd-rs, gs-usb build, version 1.0.1, serial USBCANFDxxxxxxxxxxxx
 ```
 
 ### 3. **Update this firmware to a new version**
@@ -231,11 +238,11 @@ Same as above [Install](#2-install-this-firmware-over-the-stock-firmware) proced
 > You need the `firmware-backup-USBCANFDxxxxxxxxxxxx.bin` which was created in the [install](#2-install-this-firmware-over-the-stock-firmware) step.
 
 ```powershell
-.\usb-can-fd-rs-flasher-v1.0.0-x86_64-pc-windows-msvc.exe restore .\firmware-backup-USBCANFDxxxxxxxxxxxx.bin
+.\usb-can-fd-rs-flasher.exe restore .\firmware-backup-USBCANFDxxxxxxxxxxxx.bin
 ```
 
 ```text
-info: found usb-can-fd-rs, gs-usb build, version 1.0.0, serial USBCANFDxxxxxxxxxxxx
+info: found usb-can-fd-rs, gs-usb build, version 1.0.1, serial USBCANFDxxxxxxxxxxxx
 info: sending it to the boot ROM's drive mode
 info: waiting for the drive
 info: found the drive at F:\
@@ -248,7 +255,7 @@ info: done: the adapter runs the stock firmware
 Verify:
 
 ```powershell
-.\usb-can-fd-rs-flasher-v1.0.0-x86_64-pc-windows-msvc.exe status
+.\usb-can-fd-rs-flasher.exe status
 ```
 ```text
 info: found the stock firmware
@@ -343,7 +350,7 @@ Then `sudo systemctl enable --now systemd-networkd` (it leaves other interfaces 
 
 ## CANgaroo
 
-[CANgaroo](https://github.com/Schildkroet/CANgaroo) works with this adapter on Linux with the default build, and on Windows with a build of its own (`usb-can-fd-rs-1.0.0-gs-usb-cangaroo-compat.bin`).
+[CANgaroo](https://github.com/Schildkroet/CANgaroo) works with this adapter on Linux with the default build, and on Windows with a build of its own (`usb-can-fd-rs-1.0.1-gs-usb-cangaroo-compat.bin`).
 
 ### On Linux
 
@@ -370,7 +377,7 @@ when another node is up to ACK it (with the two ports wired together: both chann
 CANgaroo's CandleAPI driver picks bit timings from built-in tables, one per CAN clock, and has none for 60 MHz: it lists no bit rates for this adapter. The feature `gs-usb-cangaroo-compat` runs the CPU at 160 MHz instead of 180 MHz (about 11 % less CPU time), for an 80 MHz CAN clock that CANgaroo knows:
 
 ```sh
-usb-can-fd-rs-flasher install usb-can-fd-rs-1.0.0-gs-usb-cangaroo-compat.bin
+usb-can-fd-rs-flasher install usb-can-fd-rs-1.0.1-gs-usb-cangaroo-compat.bin
 ```
 
 That build also leaves out the `GET_STATE` request: CANgaroo 0.7.2 polls it while closing the device and crashes when a trace is stopped. As a result, `ip -details -statistics` on Linux shows no error counters with this build (error frames still carry them). On Linux, use the default build.

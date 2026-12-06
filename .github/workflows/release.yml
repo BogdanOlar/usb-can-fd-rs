@@ -49,16 +49,18 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - run: cargo build --release --target ${{ matrix.target }}
-      # Linux and macOS: a .tar.gz, which keeps the executable bit (a downloaded file has none). Windows: the .exe.
+      # An archive named after the version and target, holding the program under its plain name
+      # (usb-can-fd-rs-flasher, .exe on Windows). Linux and macOS: a .tar.gz, which keeps the executable bit (a
+      # downloaded file has none). Windows: a .zip, which Explorer opens.
       - name: Package
         run: |
           mkdir -p out
-          bin=target/${{ matrix.target }}/release/usb-can-fd-rs-flasher${{ matrix.exe }}
+          dir=target/${{ matrix.target }}/release
           name=usb-can-fd-rs-flasher-$GITHUB_REF_NAME-${{ matrix.target }}
           if [ -n "${{ matrix.exe }}" ]; then
-            cp "$bin" "out/$name${{ matrix.exe }}"
+            (cd "$dir" && 7z a -tzip "$OLDPWD/out/$name.zip" usb-can-fd-rs-flasher.exe)
           else
-            tar -czf "out/$name.tar.gz" -C "$(dirname "$bin")" usb-can-fd-rs-flasher
+            tar -czf "out/$name.tar.gz" -C "$dir" usb-can-fd-rs-flasher
           fi
       - uses: actions/upload-artifact@v4
         with:

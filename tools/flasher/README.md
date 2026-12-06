@@ -9,20 +9,21 @@ image into that file.
 It works from whatever the adapter runs: the original firmware, any build of usb-can-fd-rs, or the boot ROM's drive
 mode already. Prebuilt binaries for Linux (x86_64, static), Windows (x86_64) and macOS (Apple silicon and Intel) are
 on the project's [releases](https://github.com/BogdanOlar/usb-can-fd-rs/releases) page, next to the firmware images:
-a `.tar.gz` for Linux and macOS (it keeps the program executable; `tar xf` it), an `.exe` for Windows.
+a `.tar.gz` for Linux and macOS (it keeps the program executable; `tar xf` it), a `.zip` for Windows. Each holds the
+program, `usb-can-fd-rs-flasher` (`usb-can-fd-rs-flasher.exe` on Windows).
 
 ## Commands
 
-```text
-status              what's plugged in
-install <image>     write a build of usb-can-fd-rs (a .bin file)
-restore <file>      write any image, e.g. the backup of the original firmware, or a build of usb-can-fd-rs
-backup <file>       save the adapter's firmware into a file
-drive               only bring up the drive, to copy a file by hand
-```
+| Command           | What it does                                                                                               |
+|-------------------|------------------------------------------------------------------------------------------------------------|
+| `status`          | shows what's plugged in                                                                                    |
+| `install <image>` | writes a build of usb-can-fd-rs (a `.bin` file)                                                            |
+| `restore <file>`  | writes any image, e.g. the backup of the original firmware, or a build of usb-can-fd-rs                    |
+| `backup <file>`   | saves the adapter's firmware into a file                                                                   |
+| `drive`           | only brings up the drive, to copy a file by hand                                                           |
+| `--drive <dir>`   | with any command: uses a drive that's already mounted at `<dir>` instead of looking for the adapter on USB |
 
-`--drive <dir>` (with any command) uses a drive that's already mounted there instead of looking for the adapter on
-USB. Plug in only one adapter: with two the tool stops, since it can't tell which one is meant.
+Plug in only one adapter: with two the tool stops, since it can't tell which one is meant.
 
 `install` and `restore`:
 
