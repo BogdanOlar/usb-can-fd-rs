@@ -1,6 +1,6 @@
 [package]
 name = "usb-can-fd-rs-flasher"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2024"
 description = "Installs usb-can-fd-rs on a USB-CAN-FD-B adapter over USB, updates it, or puts the stock firmware back"
 license = "MIT OR Apache-2.0"
@@ -18,6 +18,8 @@ nusb = "0.2.5"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_Foundation"] }
+windows-core = "0.62"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [profile.release]

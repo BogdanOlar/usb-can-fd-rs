@@ -1,7 +1,7 @@
 [package]
 name = "usb-can-fd-rs"
 # Also the USB bcdDevice (`src/version.rs`): major up to 99, minor and patch up to 9.
-version = "1.0.2"
+version = "1.0.3"
 edition = "2024"
 description = "Firmware for the Waveshare USB-CAN-FD-B adapter (LPC54616)"
 license = "MIT OR Apache-2.0"

@@ -3,6 +3,8 @@
 //! written into the drive's `firmware.bin`, which is the flash.
 
 mod adapter;
+#[cfg(windows)]
+mod autoplay;
 mod drive;
 mod image;
 mod out;
@@ -54,6 +56,9 @@ fn main() {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    // The boot ROM's drive appears during most commands: keep Windows' AutoPlay from opening it.
+    #[cfg(windows)]
+    let _autoplay = autoplay::block().ok();
     match cli.command {
         Command::Status => {
             match adapter::find()? {
