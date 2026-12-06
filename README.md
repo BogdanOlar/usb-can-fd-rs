@@ -78,7 +78,9 @@ From the [releases](../../releases), download the flasher for your system and on
 | `usb-can-fd-rs-<version>-gs-usb-cangaroo-compat.bin` | cangaroo on Windows (see [cangaroo](#cangaroo)) |
 | `usb-can-fd-rs-<version>-wscanfd.bin` | the out-of-tree Linux driver `wscanfd` (see [Builds](#builds)) |
 
-`SHA256SUMS` has their checksums. The firmware never writes the chip's EEPROM, where the adapter's serial number is
+On Linux and macOS the flasher comes as a `.tar.gz`: unpack it (`tar xf usb-can-fd-rs-flasher-…tar.gz`), which gives
+the program, `usb-can-fd-rs-flasher`; run it from there as `./usb-can-fd-rs-flasher`. On Windows it's an `.exe`.
+`SHA256SUMS` has the checksums of every file. The firmware never writes the chip's EEPROM, where the adapter's serial number is
 kept: it stays, and shows up as the USB serial string, so udev can tell two adapters apart.
 
 ### With the flasher

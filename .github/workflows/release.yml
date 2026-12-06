@@ -49,11 +49,17 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - run: cargo build --release --target ${{ matrix.target }}
-      - name: Rename
+      # Linux and macOS: a .tar.gz, which keeps the executable bit (a downloaded file has none). Windows: the .exe.
+      - name: Package
         run: |
           mkdir -p out
-          cp target/${{ matrix.target }}/release/usb-can-fd-rs-flasher${{ matrix.exe }} \
-             out/usb-can-fd-rs-flasher-$GITHUB_REF_NAME-${{ matrix.target }}${{ matrix.exe }}
+          bin=target/${{ matrix.target }}/release/usb-can-fd-rs-flasher${{ matrix.exe }}
+          name=usb-can-fd-rs-flasher-$GITHUB_REF_NAME-${{ matrix.target }}
+          if [ -n "${{ matrix.exe }}" ]; then
+            cp "$bin" "out/$name${{ matrix.exe }}"
+          else
+            tar -czf "out/$name.tar.gz" -C "$(dirname "$bin")" usb-can-fd-rs-flasher
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: flasher-${{ matrix.target }}
@@ -77,7 +83,11 @@ jobs:
           sha256sum * > SHA256SUMS
           # A tag moved before the release was published: replace the draft's files.
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber *
+            gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' |
+              while read -r old; do
+                gh release delete-asset "$GITHUB_REF_NAME" "$old" --repo "$GITHUB_REPOSITORY" --yes
+              done
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" *
           else
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "$GITHUB_REF_NAME" \
               --notes "Firmware images (.bin) and the flasher for Linux, Windows and macOS. See the README, \"Installing\"." \
