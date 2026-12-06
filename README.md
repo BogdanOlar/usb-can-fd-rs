@@ -182,19 +182,10 @@ action: unplug the adapter and plug it in again: it then starts its firmware
 info: done: the adapter runs usb-can-fd-rs, gs-usb build, version 1.0.0, serial USBCANFDxxxxxxxxxxxx
 ```
 
-The status command will show the new firmware on the adapter:
-
-```powershell
-.\usb-can-fd-rs-flasher-v1.0.0-x86_64-pc-windows-msvc.exe status
-```
-```text
-info: found usb-can-fd-rs, gs-usb build, version 1.0.0, serial USBCANFDxxxxxxxxxxxx
-```
-
 The `install` command will also have created a new `.bin` file containing the original firmware which was on the adapter prior to the update: `firmware-backup-USBCANFDxxxxxxxxxxxx.bin`, where the `xx` part is the manufacturer-assigned serial number of your adapter.
 
 > [!WARNING]
-> **Please save the firmware-backup `.bin` file!** it's the only way back to the original firmware .
+> **Please save the firmware-backup `.bin` file!** it's the only way back to the original firmware!
 
 ```powershell
 PS C:\Users\Test\Downloads\usb-can-fd-files> dir
@@ -208,6 +199,15 @@ Mode                 LastWriteTime         Length Name
 -a----         12/6/2026   5:16 AM        1005056 usb-can-fd-rs-flasher-v1.0.0-x86_64-pc-windows-msvc.exe
 ```
 
+The status command will show the new firmware on the adapter:
+
+```powershell
+.\usb-can-fd-rs-flasher-v1.0.0-x86_64-pc-windows-msvc.exe status
+```
+```text
+info: found usb-can-fd-rs, gs-usb build, version 1.0.0, serial USBCANFDxxxxxxxxxxxx
+```
+
 ### 3. **Update this firmware to a new version**
 ------------------------------------------------
 
@@ -217,7 +217,8 @@ Same as above [Install](#2-install-this-firmware-over-the-stock-firmware) proced
 ### 4. **Restore the original firmware**
 ----------------------------------------
 
-You need the `firmware-backup-USBCANFDxxxxxxxxxxxx.bin` which was created in the [install](#2-install-this-firmware-over-the-stock-firmware) step.
+> [!WARNING]
+> You need the `firmware-backup-USBCANFDxxxxxxxxxxxx.bin` which was created in the [install](#2-install-this-firmware-over-the-stock-firmware) step.
 
 ```powershell
 .\usb-can-fd-rs-flasher-v1.0.0-x86_64-pc-windows-msvc.exe restore .\firmware-backup-USBCANFDxxxxxxxxxxxx.bin
