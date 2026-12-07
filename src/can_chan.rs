@@ -639,7 +639,8 @@ async fn run_bus<T: can::Instance>(
                     Poll::Pending
                 }
             }),
-            select(can_rx.read(), outcomes.read_outcome()),
+            // Also only that a frame waits: it's read in place below, straight from the M_CAN's message RAM.
+            select(poll_fn(|cx| can_rx.poll_ready(cx)), outcomes.read_outcome()),
             select(props.wait_errors(), async {
                 match deadline {
                     Some(d) => Timer::at(d).await,
@@ -711,14 +712,20 @@ async fn run_bus<T: can::Instance>(
                 }
             }
 
-            Either4::Third(Either::First(envelope)) => {
+            Either4::Third(Either::First(())) => {
+                // Only this task takes frames from its FIFO. The event is built from the frame where it lies, so
+                // the payload is copied once on the way to the queue.
+                let Some(pushed) = can_rx.try_read_with(|m| {
+                    chan.push(Event::Rx {
+                        frame: m.to_frame(),
+                        ts: Timestamp::now(),
+                    })
+                }) else {
+                    continue;
+                };
                 st.rx = st.rx.wrapping_add(1);
                 chan.mark_activity();
-                let ev = Event::Rx {
-                    frame: envelope.frame,
-                    ts: Timestamp::now(),
-                };
-                if !chan.push(ev) {
+                if !pushed {
                     chan.count_lost();
                     debug!("CAN{}: event queue full, frame lost", name);
                 }

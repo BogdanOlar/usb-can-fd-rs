@@ -265,14 +265,14 @@ standard-ID frames at 1 Mbit/s (~7100 with extended IDs), ~5900 one way for FD 6
 BRS.
 
 `sudo python3 tools/scripts/gs_usb_test.py bench`: 3 runs, medians; a run that loses frames or reports errors is a
-failure, not a number. Latest (milestone 7, with the LEDs):
+failure, not a number. Latest (received frames read in place, 7 Dec 2026):
 
 | Case | Frames/s |
 |---|---|
-| Burst, classic 8 B extended IDs 1M, can0→can1 / can1→can0 | 7105 / 7109 |
-| Burst, FD 64 B BRS 1M/5M, can0→can1 / can1→can0 | 5882 / 5884 |
+| Burst, classic 8 B extended IDs 1M, can0→can1 / can1→can0 | 7106 / 7109 |
+| Burst, FD 64 B BRS 1M/5M, can0→can1 / can1→can0 | 5882 / 5885 |
 | Burst, both ways at once (each), classic / FD | 3555 / 2943 |
-| Window (frames waiting for their echo) 1 / 2 / 4 / 8 / 10, classic 8 B ID 0x100 1M | 3753 / 7382 / 7925 / 7963 / 7949 |
+| Window (frames waiting for their echo) 1 / 2 / 4 / 8 / 10, classic 8 B ID 0x100 1M | 3851 / 7648 / 7990 / 8031 / 8031 |
 
 Every burst is at the bus limit; so are windows 4 and up. Window 1 is latency: every round trip includes the
 frame's ~120 us on the bus, since the echo waits for the ACK (goal 2). `burststd` (4000 standard-ID frames each way)
@@ -284,12 +284,16 @@ What was learned getting there:
   Fixes: echoes without the frame (`Sent`), 32-bit timestamps instead of `Instant`, and waiting with
   `poll_ready_to_receive` then `try_receive` instead of taking items through a `select`'s result (each layer of
   `select` moved the item again).
+- Received frames are read in place (the HAL's `CanRx::poll_ready`, then `try_read_with`): the event is built from
+  the M_CAN's message RAM, only the received bytes are read, and nothing moves through the `select`s. With `prof`:
+  the channel tasks went from ~60 to ~55 us per frame on the bus, all CPU from ~132 to ~128 us; `burststd` 3 to 7 %
+  more frames/s.
 - Never keep large values alive across an `.await` in a hot loop; `try_send` first, await only when full.
 - Flash layout moves results by a few percent (wait states, prefetch): time each change, run the benchmark 3 times,
   and compare only builds with the same features (`prof` costs ~8 %).
 - The host isn't the limit: the xHCI re-polls a NAKing bulk IN every ~3 us.
 - Candidates if more is needed: one lock per queued event (`Chan::push` takes two), splitting the channel task
-  (each `select4` poll costs 1000-2000 cycles), fewer copies of received frames (needs HAL support), hot code in
+  (each `select4` poll costs 1000-2000 cycles), the `gs_usb` IN task (~52 us per frame with `prof`, now the largest share), hot code in
   SRAMX (no wait states; needs our own `memory.x`; deferred until the firmware is feature-complete).
 
 ## Workflow
