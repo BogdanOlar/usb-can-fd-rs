@@ -22,7 +22,8 @@ This firmware implements the Geschwister Schneider USB/CAN ([gs_usb](https://git
   (`ip link`, `candump`, `cansend`, `cangen`, …).
 - **Windows:** WinUSB binds by itself (MS OS 2.0 descriptors, Windows 8.1 and later), so software that speaks
   `gs_usb` over WinUSB or libusb finds the adapter without a driver installation. Tested with CANgaroo (see
-  [CANgaroo](#cangaroo)). python-can's `gs_usb` interface is supported but not tested on Windows yet.
+  [CANgaroo](#cangaroo)) and SavvyCAN (see [SavvyCAN](#savvycan)). python-can's `gs_usb` interface is supported but
+  not tested on Windows yet.
 
 ## What it reports
 
@@ -118,11 +119,11 @@ The firmware can be installed as an over-USB update. No debug probe needed.
 
 Either [build](#building) the FW images and the flasher tool (for your OS) contained in this repository, or get the files you need from the Github repository [releases](../../releases).
 
-| Image                                                | Host OS        | Description                                                                          |
-|------------------------------------------------------|----------------|--------------------------------------------------------------------------------------|
-| `usb-can-fd-rs-<version>-gs-usb.bin`                 | Linux, Windows | **Recommended**: `gs_usb`-compatible firmware: can be used with Linux & Windows.     |
-| `usb-can-fd-rs-<version>-gs-usb-cangaroo-compat.bin` | Windows        | CANgaroo on Windows (see [CANgaroo](#cangaroo)), not necessary for CANgaroo on Linux |
-| `usb-can-fd-rs-<version>-wscanfd.bin`                | Linux          | [`wscanfd`-compatible](https://github.com/harvie256/waveshare-usb-can-fd-linux)      |
+| Image                                                | Host OS        | Description                                                                                                 |
+|------------------------------------------------------|----------------|-------------------------------------------------------------------------------------------------------------|
+| `usb-can-fd-rs-<version>-gs-usb.bin`                 | Linux, Windows | **Recommended**: `gs_usb`-compatible firmware: can be used with Linux & Windows.                            |
+| `usb-can-fd-rs-<version>-gs-usb-cangaroo-compat.bin` | Windows        | CANgaroo and SavvyCAN on Windows (see [CANgaroo](#cangaroo), [SavvyCAN](#savvycan)), not necessary on Linux |
+| `usb-can-fd-rs-<version>-wscanfd.bin`                | Linux          | [`wscanfd`-compatible](https://github.com/harvie256/waveshare-usb-can-fd-linux)                             |
 
 You should also get the flasher tool for your particular OS:
 
@@ -388,6 +389,39 @@ Settings that work (**CAN Config** of each channel; the sample points come from 
 |---|---|
 | Bitrate | 10k, 20k, 50k, 100k, 125k, 250k, 500k, 800k, 1M (87 % or 87.5 %). Ignore the entries above 1M: classic CAN stops at 1 Mbit/s |
 | CAN FD data bitrate | 1M, 2M, 4M, 5M (80 %, 81.25 % at 5M), at least the bitrate. 8M is offered and within the controller's limits, but untested |
+
+## SavvyCAN
+
+[SavvyCAN](https://github.com/collin80/SavvyCAN) works with this adapter on Linux with the default build, and on Windows with the `gs-usb-cangaroo-compat` build, with fewer features there:
+
+| | Linux (SocketCAN) | Windows (SavvyCAN's `gs_usb` connection) |
+|---|---|---|
+| Build | default (`gs-usb`) | `gs-usb-cangaroo-compat` |
+| Channels | both (one connection each) | CAN1 only |
+| CAN FD | yes | no |
+| Bus state, protocol errors, dropped frames | yes, as error frames | no: SavvyCAN doesn't show error frames there |
+
+### On Linux
+
+SavvyCAN uses the SocketCAN interfaces through Qt: **Connection → Add New Device Connection → QT SerialBus Devices → `socketcan`**, then `can0` (CAN1) or `can1` (CAN2).
+
+- **Bring the interfaces up first** (see [Using it on Linux](#using-it-on-linux)). SavvyCAN shows the connection as "Connected" even while the interface is down, and nothing is sent or received then.
+- The **Speed** field doesn't set the bus's bit rate: the interface keeps the one `ip link` gave it.
+- For CAN FD, tick **Enable CAN FD** in the connection's bus details: without it, Linux doesn't pass FD frames to SavvyCAN.
+
+Tested receiving classic and CAN FD frames (64 bytes, with bit rate switch), and error frames.
+
+### On Windows
+
+SavvyCAN's own `gs_usb` connection ("gs_usb (candleLight: CANable, CANtact, …)") talks to the adapter over WinUSB, no driver installation needed. It needs SavvyCAN [V243 or later](https://github.com/collin80/SavvyCAN/releases) (tested: V245, the "QT6 Development Build" of 9 Dec 2026). SavvyCAN's Windows builds need the [Microsoft Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) (x64).
+
+Like CANgaroo, SavvyCAN picks bit timings from built-in tables (48, 80 and 170 MHz CAN clocks), so with the default build it lists no speeds and doesn't connect. Install the build with the 80 MHz CAN clock (see [CANgaroo, On Windows](#on-windows)):
+
+```sh
+usb-can-fd-rs-flasher install usb-can-fd-rs-1.0.1-gs-usb-cangaroo-compat.bin
+```
+
+The speeds offered are then 20k to 1M at 62.5, 75 or 87.5 %, all within the controller's limits (500k at 87.5 % tested). SavvyCAN uses only the first channel (CAN1) and classic frames there, and shows received frames only: whether a sent frame was ACKed, the bus state and protocol errors don't reach it (the adapter reports them, SavvyCAN's `gs_usb` connection drops them). The CAN1 LED still shows them (see [LEDs](#leds)).
 
 ## License
 
